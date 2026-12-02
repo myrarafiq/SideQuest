@@ -1,6 +1,6 @@
 """One-time: copy the place catalog from your SideQuest-ML clone into the Railway Postgres table places_catalog.
 
-    DATABASE_URL=postgresql://... python scripts/load_catalog.py [path/to/places_catalog.parquet]
+    DATABASE_URL=postgresql://... python scripts/load_catalog.py [path/to/places_v1.parquet]
 
 Use the database's *public* URL (Railway > Postgres > Connect). Re-running replaces the table.
 """
@@ -12,7 +12,7 @@ import pandas as pd
 from sqlalchemy import create_engine
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT = ROOT.parent / "SideQuest-ML" / "models" / "places_kmeans_v1" / "output" / "app" / "data" / "places_catalog.parquet"
+DEFAULT = ROOT.parent / "SideQuest-ML" / "data" / "places_v1.parquet"
 
 path = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SIDEQUEST_CATALOG", DEFAULT)).expanduser()
 url = os.environ["DATABASE_URL"].replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)

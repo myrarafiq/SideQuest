@@ -1,13 +1,10 @@
-#!/usr/bin/env python3
-"""Room decision logic: the organizer's room settings + each member's private preferences -> one shared deck,
-then the group's swipes -> the winner.
+"""Room decision logic: the organizer's room settings + each member's private preferences -> one shared deck.
 
 App flow
   1. Organizer creates a Room: borough(s), group size, when (date + time).
   2. Each Member privately sets: categories, max price, optional toggles (kids / outdoors / nightlife),
      optional type groups and cuisines, and whether they need wheelchair access.
   3. recommend_room(room, members)  -> one shared 10-card deck
-  4. everyone swipes; pick_winner(deck, votes) -> the most-liked place (or "no match" + a fresh deck)
 
 Hard limits (never broken)
   - borough is one of the room's boroughs
@@ -19,31 +16,28 @@ Hard limits (never broken)
   - not clearly bad: rated below RATING_FLOOR with at least RATING_FLOOR_MIN_COUNT ratings
 Soft, per member (ranking + "who is this card for"): categories, types, cuisines, toggles.
 
-The fitted model (output/model_v1.json) is used to pick the clusters that fit the whole group best: mean member
+The fitted model (model/model_v1.json) is used to pick the clusters that fit the whole group best: mean member
 distance + the worst-off member's distance. Ranking uses the same group score minus a rating bonus, then a fair
 fill gives each slot to the member with the fewest suitable cards so far.
-
-    python group.py        # runs the example rooms in EXAMPLES -> output/group_demo.md / .json
 """
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import numpy as np
 import pandas as pd
 
 from category_config import CARD_FIELDS, TYPE_GROUPS, annotate
-from features import BOROUGHS, CATEGORIES, OUTPUT, query_vector, raw_vibes
-from recommend import (DECK_SIZE, MAX_PER_SUBCATEGORY, MODEL_PATH, PRICE_LABEL, QUALITY_WEIGHT, VIBE_TOGGLES,
+from features import BOROUGHS, CATEGORIES, query_vector, raw_vibes
+from recommend import (DECK_SIZE, MAX_PER_SUBCATEGORY, PRICE_LABEL, QUALITY_WEIGHT, VIBE_TOGGLES,
                        Recommender, expressed_mask, place_type)
 
 OPEN_MINUTES = 90                  # a place must be open this long from the room's start time
 UNKNOWN_HOURS_PENALTY = 0.15       # ranking penalty for places whose hours Google doesn't list
 MIN_CANDIDATES_PER_MEMBER = 5
 WORST_OFF_WEIGHT = 1.0
-MATCH_MIN_LIKES = 2                # a winner needs at least this many likes
 RATING_FLOOR = 3.5                 # never recommend a place rated below this ...
 RATING_FLOOR_MIN_COUNT = 10        # ... once it has at least this many ratings (clearly bad, not just new)
 WEEK = 7 * 24 * 60
@@ -288,90 +282,3 @@ class GroupRecommender:
                                     if any_fit == 0 else "their picks rank below what the rest of the group shares")
         return {**base, "clusters_used": [{"id": c, "name": self.rec.names[c]} for c in used],
                 "cards_per_member": served, "unserved_members": unserved, "deck": cards}
-
-
-def pick_winner(deck: list[dict], votes: dict[str, dict[str, bool]], min_likes: int = MATCH_MIN_LIKES) -> dict:
-    """Most-liked card wins. Ties -> the card that suits more members -> earlier in the deck (higher group rank).
-
-    votes: {member_name: {card_id: True (like) / False (skip)}}; missing votes are not likes.
-    Returns {"match": card, "likes_for_match": n, "liked_by": [...]} or {"match": None, ...} when the best card has
-    fewer than `min_likes` likes; then call recommend_room(..., exclude=<shown ids>) for a fresh deck.
-    """
-    if not deck:
-        return {"match": None, "reason": "empty deck"}
-    tally = []
-    for pos, c in enumerate(deck):
-        liked_by = [who for who, v in votes.items() if v.get(c["id"]) is True]
-        tally.append((len(liked_by), len(c.get("for", [])), -pos, c, liked_by))
-    likes, _, _, card, liked_by = max(tally, key=lambda t: t[:3])
-    summary = {t[3]["id"]: t[0] for t in tally}
-    if likes < min(min_likes, len(votes)):
-        return {"match": None, "reason": f"best card has {likes} like(s); deal a new deck", "likes": summary}
-    return {"match": card, "likes_for_match": likes, "liked_by": liked_by, "likes": summary}
-
-
-EXAMPLES = {
-    "Friday night in Manhattan, mixed budgets": (
-        Room(["Manhattan"], 5, datetime(2026, 12, 4, 20, 0)),
-        [Member("Ana", 3, ["Bars & Nightlife"], ["nightlife"], types={"Bars & Nightlife": ["Cocktail & wine bars"]}),
-         Member("Ben", 2, ["Restaurants"], cuisines=["Southeast Asian", "Japanese & sushi"]),
-         Member("Chi", 2, ["Bars & Nightlife", "Restaurants"]),
-         Member("Dev", 4, ["Shows & Live Events"], types={"Shows & Live Events": ["Comedy"]}),
-         Member("Eli", 2, ["Restaurants"], ["outdoors"])]),
-    "Sunday morning with kids in Queens/Brooklyn": (
-        Room(["Queens", "Brooklyn"], 4, datetime(2026, 12, 6, 10, 30)),
-        [Member("Fay", 1, ["Parks & Outdoors"], ["kids"], types={"Parks & Outdoors": ["Playgrounds", "Parks"]}),
-         Member("Gus", 2, ["Museums & Galleries", "Parks & Outdoors"]),
-         Member("Hal", 1, ["Cafes & Desserts"], ["kids"]),
-         Member("Ivy", 1, ["Parks & Outdoors", "Games & Indoor Fun"], needs_wheelchair=True)]),
-    "Late Saturday in Brooklyn": (
-        Room(["Brooklyn"], 3, datetime(2026, 12, 5, 23, 30)),
-        [Member("Jo", 2, ["Bars & Nightlife"]), Member("Kai", 1, ["Restaurants", "Cafes & Desserts"]),
-         Member("Lu", 2, ["Bars & Nightlife", "Restaurants"], ["live_music"])]),
-}
-
-
-def main() -> None:
-    g = GroupRecommender(Recommender.load(MODEL_PATH))
-    lines = ["# Room decks (example rooms)\n",
-             "Made-up rooms for testing. Each card lists who it's for; fields depend on the category.\n"]
-    out_json = {}
-    for title, (room, members) in EXAMPLES.items():
-        out = g.recommend_room(room, members)
-        # example vote: everyone likes the cards that are "for" them
-        votes = {m.name: {c["id"]: (m.name in c["for"]) for c in out["deck"]} for m in members}
-        win = pick_winner(out["deck"], votes)
-        out_json[title] = {"room": {**asdict(room), "when": room.when.isoformat()},
-                           "members": [asdict(m) for m in members], **out, "example_winner": win}
-        print(f"\n== {title}\n   limits: {out['room_limits']}\n   cards per member: {out.get('cards_per_member')}")
-        lines += [f"## {title}\n",
-                  f"Room: {', '.join(room.boroughs)} · {room.group_size} people · {out['room_limits']['when']}  ",
-                  f"Group limits: max price {out['room_limits']['max_price']}"
-                  f"{', wheelchair access' if out['room_limits']['wheelchair_access'] else ''}\n",
-                  "| member | max price | categories | toggles | types / cuisines |", "|---|---|---|---|---|"]
-        for m in members:
-            extra = "; ".join([f"{c}: {', '.join(gs)}" for c, gs in m.types.items()] + m.cuisines
-                              + (["needs wheelchair access"] if m.needs_wheelchair else []))
-            lines.append(f"| {m.name} | {PRICE_LABEL[m.max_price]} | {', '.join(m.categories)} | "
-                         f"{', '.join(m.toggles) or '–'} | {extra or '–'} |")
-        lines.append(f"\nCards per member: {out.get('cards_per_member')}  ")
-        for who, why in out.get("unserved_members", {}).items():
-            lines.append(f"No card for {who}: {why}.  ")
-            print(f"   no card for {who}: {why}")
-        lines += ["", "| # | place | category | card fields | for |", "|---|---|---|---|---|"]
-        for k, c in enumerate(out["deck"], 1):
-            f = " · ".join(str(v) if not isinstance(v, list) else ", ".join(v)
-                           for key, v in c["fields"].items() if key != "summary")
-            lines.append(f"| {k} | {c['name']} | {c['category']} | {f} | {', '.join(c['for']) or '–'} |")
-            print(f"   {k:2d}. {c['name']} [{c['category']}] {f[:120]} · for {', '.join(c['for'])}")
-        if win["match"]:
-            lines.append(f"\nExample vote (everyone likes the cards that suit them): winner **{win['match']['name']}** "
-                         f"with {win['likes_for_match']} likes ({', '.join(win['liked_by'])}).\n")
-            print(f"   winner: {win['match']['name']} ({win['likes_for_match']} likes)")
-    (OUTPUT / "group_demo.md").write_text("\n".join(lines) + "\n")
-    (OUTPUT / "group_demo.json").write_text(json.dumps(out_json, indent=2, default=str) + "\n")
-    print("\nwrote group_demo.md / .json")
-
-
-if __name__ == "__main__":
-    main()

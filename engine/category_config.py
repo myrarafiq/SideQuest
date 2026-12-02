@@ -1,25 +1,14 @@
-#!/usr/bin/env python3
-"""Per-category settings: which place types count, which filters to show, which fields a card shows.
-
-Single source of truth for the decision logic (group.py) and for the app (output/category_filters.json).
+"""Per-category settings used by the decision logic: which place types count and which fields a card shows.
 
   TYPE_GROUPS   curated, user-facing groups of Google types per category. A place whose type is in no
                 group is NOT recommended (removes data noise like "Doctor" under Spas or "Supermarket" under
                 Shopping). Places with no Google type at all (116) are kept as "Other".
   CUISINES      user-facing cuisine groups for restaurants.
-  FILTERS       per category, the settings worth showing (from the coverage analysis in docs/USER_FILTERS.md).
-                v1=True marks what the v1 app uses; the rest is the Phase B (v2) UI.
   CARD_FIELDS   per category, what a card shows.
-
-    python category_config.py      # writes output/category_filters.json and prints coverage per category
 """
 from __future__ import annotations
 
-import json
-
 import pandas as pd
-
-from features import CATEGORIES, OUTPUT
 
 TYPE_GROUPS: dict[str, dict[str, list[str]]] = {
     "Restaurants": {"Restaurants": []},          # every *_restaurant type + the list below (see RESTAURANT_TYPES)
@@ -138,43 +127,6 @@ CUISINE_BY_TYPE = {"sandwich_shop": "Sandwiches & delis", "deli": "Sandwiches & 
                    "salad_shop": "Vegan & healthy", "noodle_shop": "Asian fusion", "hot_dog_stand": "American & burgers",
                    "kebab_shop": "Middle Eastern & Mediterranean", "fast_food_restaurant": "Fast food"}
 
-# Universal settings every member sees. kind: price | toggle | min_rating ; hard: never violated when set.
-UNIVERSAL = [
-    {"id": "max_price", "label": "Max spend per person", "kind": "price", "hard": True, "v1": True,
-     "options": [{"value": 0, "label": "Free"}, {"value": 1, "label": "Up to ~$20"}, {"value": 2, "label": "Up to ~$30"},
-                 {"value": 3, "label": "Up to ~$90"}, {"value": 4, "label": "No limit"}]},
-    {"id": "kids", "label": "Kid-friendly", "kind": "toggle", "hard": False, "v1": True},
-    {"id": "outdoors", "label": "Outdoors", "kind": "toggle", "hard": False, "v1": True},
-    {"id": "nightlife", "label": "Late night & drinks", "kind": "toggle", "hard": False, "v1": True},
-    {"id": "needs_wheelchair", "label": "Wheelchair-accessible entrance", "kind": "toggle", "hard": True, "v1": True},
-    {"id": "min_rating", "label": "Minimum rating", "kind": "min_rating", "hard": False, "v1": False,
-     "options": [4.0, 4.3, 4.5, 4.7]},
-]
-# Category-specific extras (Phase B UI). field = data column; True-valued place flag means it matches.
-EXTRA = {
-    "Restaurants": [("cuisine", "Cuisine", "multi", None), ("outdoor_seating", "Outdoor seating", "toggle", "outdoor_seating"),
-                    ("live_music", "Live music", "toggle", "live_music"), ("kids_menu", "Kids' menu", "toggle", "menu_for_children"),
-                    ("reservable", "Takes reservations", "toggle", "reservable"), ("vegetarian", "Vegetarian options", "toggle", "serves_vegetarian"),
-                    ("brunch", "Brunch", "toggle", "serves_brunch"), ("sports_tv", "Sports on TV", "toggle", "good_for_watching_sports"),
-                    ("grade_a", "Health grade A", "toggle", "inspection_grade"), ("no_chains", "Skip chains", "toggle", "is_chain")],
-    "Cafes & Desserts": [("type", "Type", "multi", None), ("outdoor_seating", "Outdoor seating", "toggle", "outdoor_seating")],
-    "Bars & Nightlife": [("type", "Type", "multi", None), ("live_music", "Live music", "toggle", "live_music"),
-                         ("sports_tv", "Sports on TV", "toggle", "good_for_watching_sports"),
-                         ("outdoor_seating", "Outdoor seating", "toggle", "outdoor_seating"),
-                         ("dogs", "Dog-friendly", "toggle", "allows_dogs"), ("reservable", "Takes reservations", "toggle", "reservable")],
-    "Parks & Outdoors": [("type", "Type", "multi", None), ("dogs", "Dog-friendly", "toggle", "allows_dogs"),
-                         ("big_parks", "Big parks (10+ acres)", "toggle", "acres")],
-    "Museums & Galleries": [("type", "Type", "multi", None), ("famous", "Famous landmarks", "toggle", "wikidata_sitelinks")],
-    "Shows & Live Events": [("type", "Type", "multi", None)],
-    "Attractions & Tours": [("type", "Type", "multi", None), ("famous", "Famous landmarks", "toggle", "wikidata_sitelinks")],
-    "Games & Indoor Fun": [("type", "Type", "multi", None)],
-    "Sports & Fitness": [("type", "Type", "multi", None)],
-    "Spas & Wellness": [("type", "Type", "multi", None)],
-    "Libraries & Bookstores": [("type", "Type", "multi", None)],
-    "Shopping": [("type", "Type", "multi", None)],
-}
-FREE_CATEGORIES = {"Parks & Outdoors"}      # price filter hidden; libraries are free via price_final = 0
-
 CARD_FIELDS = {
     "Restaurants": ["cuisine", "price_range", "rating", "neighborhood", "open_until", "inspection_grade", "summary", "tags"],
     "Cafes & Desserts": ["type", "price_range", "rating", "neighborhood", "open_until", "summary", "tags"],
@@ -218,55 +170,3 @@ def annotate(places: pd.DataFrame) -> pd.DataFrame:
     out["cuisine_group"] = [cuisine_group(c, s) if cat == "Restaurants" else None
                             for c, s, cat in zip(out["cuisine"], out["subcategory"], out["activity_category"])]
     return out
-
-
-def build_config(places: pd.DataFrame) -> dict:
-    p = annotate(places)
-    cats = {}
-    for cat in CATEGORIES:
-        sub = p[p["activity_category"] == cat]
-        kept = sub[sub["type_group"].notna()]
-        filters = [f for f in UNIVERSAL if not (cat in FREE_CATEGORIES and f["id"] == "max_price")]
-        extras = []
-        for fid, label, kind, field in EXTRA[cat]:
-            f = {"id": fid, "label": label, "kind": kind, "hard": False, "v1": False}
-            if fid == "type":
-                f["options"] = [g for g in TYPE_GROUPS[cat] if (kept["type_group"] == g).any()]
-            elif fid == "cuisine":
-                f["options"] = [g for g in list(CUISINES) + ["Sandwiches & delis", "Fast food"]
-                                if (kept["cuisine_group"] == g).any()]
-            if field:
-                f["coverage"] = round(float(kept[field].notna().mean()), 3)
-            extras.append(f)
-        cats[cat] = {
-            "places": int(len(kept)), "excluded_noise": int(len(sub) - len(kept)),
-            "type_groups": {g: int((kept["type_group"] == g).sum()) for g in list(TYPE_GROUPS[cat]) + ["Other"]
-                            if (kept["type_group"] == g).any()},
-            "filters": filters + extras,
-            "card_fields": CARD_FIELDS[cat],
-            "price_is_estimated": bool((kept["price_final_source"] == "category_estimate").mean() > 0.5),
-        }
-    return {"room_settings": [
-                {"id": "boroughs", "label": "Borough(s)", "kind": "multi", "hard": True,
-                 "options": ["Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island"]},
-                {"id": "group_size", "label": "How many people", "kind": "number", "min": 2, "max": 5},
-                {"id": "when", "label": "When", "kind": "datetime", "hard": True,
-                 "note": "places known to be closed then are never shown; unknown hours are labelled"}],
-            "categories": cats}
-
-
-def main() -> None:
-    from features import load_places
-    cfg = build_config(load_places())
-    (OUTPUT / "category_filters.json").write_text(json.dumps(cfg, indent=2) + "\n")
-    tot = sum(c["places"] for c in cfg["categories"].values())
-    exc = sum(c["excluded_noise"] for c in cfg["categories"].values())
-    print(f"recommendable places: {tot:,}   excluded as noise: {exc:,}\n")
-    for cat, c in cfg["categories"].items():
-        print(f"{cat:24s} {c['places']:6,d} kept  {c['excluded_noise']:4d} noise   groups: "
-              + ", ".join(f"{g} {n}" for g, n in c["type_groups"].items()))
-    print("\nwrote output/category_filters.json")
-
-
-if __name__ == "__main__":
-    main()

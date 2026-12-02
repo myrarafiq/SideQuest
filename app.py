@@ -14,7 +14,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_CATALOG = ROOT.parent / "SideQuest-ML" / "models" / "places_kmeans_v1" / "output" / "app" / "data" / "places_catalog.parquet"
+DEFAULT_CATALOG = ROOT.parent / "SideQuest-ML" / "data" / "places_v1.parquet"
 
 
 def load_dotenv(path):
