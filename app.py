@@ -2,7 +2,8 @@
 
 The app holds only the fitted model (model/model_v1.json: k-means centroids) and the decision logic (engine/).
 Fitting and evaluation live in the SideQuest-ML repo. The place catalog (Google Places content) is NOT in this
-repo: it is read from your local SideQuest-ML clone; set SIDEQUEST_CATALOG in .env if it isn't in the default spot.
+repo: locally it is read from your SideQuest-ML clone (set SIDEQUEST_CATALOG in .env if it isn't in the default
+spot); when DATABASE_URL is set (Railway) it is read from the places_catalog table in Postgres.
 """
 
 import os
@@ -29,8 +30,9 @@ def load_dotenv(path):
 
 
 load_dotenv(ROOT / ".env")
+DATABASE_URL = os.environ.get("DATABASE_URL")   # set on Railway: the catalog is read from Postgres
 CATALOG = Path(os.environ.get("SIDEQUEST_CATALOG", DEFAULT_CATALOG)).expanduser()
-if not CATALOG.exists():
+if not DATABASE_URL and not CATALOG.exists():
     sys.exit(f"Place catalog not found at {CATALOG}.\n"
              "Clone SideQuest-ML next to this repo, or set SIDEQUEST_CATALOG in .env (see README).")
 
@@ -43,7 +45,19 @@ from features import BOROUGHS, CATEGORIES  # noqa: E402
 from group import GroupRecommender, Member, Room  # noqa: E402
 from recommend import Recommender  # noqa: E402
 
-engine = GroupRecommender(Recommender.load())   # loads the fitted model + catalog once (~1 s)
+
+def load_catalog_from_db(url):
+    """Read the places_catalog table (loaded by scripts/load_catalog.py) into the same shape as the parquet."""
+    import pandas as pd
+    from sqlalchemy import create_engine
+    url = url.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
+    df = pd.read_sql_table("places_catalog", create_engine(url))
+    df = df[df["activity_category"].isin(CATEGORIES) & df["price_final"].notna()]
+    return df.reset_index(drop=True)
+
+
+places = load_catalog_from_db(DATABASE_URL) if DATABASE_URL else None
+engine = GroupRecommender(Recommender.load(places=places))   # loads the fitted model + catalog once
 
 app = Flask(__name__)
 app.json.sort_keys = False      # keep each card's fields in their per-category order
