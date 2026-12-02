@@ -7,6 +7,10 @@ This repo holds the **app only**: the fitted model and the decision logic that t
 Fitting and evaluation live in the private [SideQuest-ML](https://github.com/SherryKhanW/SideQuest-ML) repo.
 The product brief is in [docs/product_brief.md](docs/product_brief.md).
 
+**Live:** https://web-production-daaad8cc.up.railway.app (Railway project `sidequest`: a `web` service plus Postgres).
+On Railway the app reads the place catalog from the `places_catalog` table, using `DATABASE_URL`. To reload that
+table, run `DATABASE_URL=<postgres url> python scripts/load_catalog.py`.
+
 ## Run it locally
 
 You need **both repos cloned side by side** in the same folder, and Python 3.10+:
