@@ -1,9 +1,9 @@
-"""Feature definitions shared by every step (prepare, sweep, evaluate, recommend).
+"""Turn places and a user's preferences into vectors in the fitted model's feature space.
 
 One vector per place, every value in [0, 1] before block weights:
   - category block: one-hot over the 12 activity categories      (weight w_cat)
   - price:          price_final / 4                               (weight 1)
-  - vibe block:     8 flags; missing -> that category's training mean (weight 1)
+  - vibe block:     8 flags; missing -> that category's mean, read from model/feature_spec.json (weight 1)
 
 Location and rating are deliberately NOT features: borough is a hard filter and rating is a
 ranking bonus, so clusters describe the *kind of outing*, not where it is.
@@ -19,12 +19,10 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-# The app package (export_for_app.py) points these at its own copies via environment variables.
+# app.py points these at the catalog and at model/ via environment variables.
 DATA_PATH = Path(os.environ.get("SIDEQUEST_PLACES", REPO / "data" / "places_v1.parquet"))
 OUTPUT = Path(os.environ.get("SIDEQUEST_MODEL_DIR", HERE / "output"))
 SPEC_PATH = OUTPUT / "feature_spec.json"
-SPLIT_PATH = OUTPUT / "split.csv"
-
 CATEGORIES = [
     "Restaurants", "Cafes & Desserts", "Bars & Nightlife", "Parks & Outdoors", "Museums & Galleries",
     "Shows & Live Events", "Attractions & Tours", "Games & Indoor Fun", "Sports & Fitness",
@@ -58,24 +56,8 @@ def raw_vibes(df: pd.DataFrame) -> pd.DataFrame:
     }, index=df.index)
 
 
-def fit_imputation(train: pd.DataFrame) -> dict:
-    """Per-category means of each vibe flag on the TRAINING rows (global mean as fallback)."""
-    v = raw_vibes(train)
-    v["activity_category"] = train["activity_category"].values
-    global_mean = v[VIBES].mean().fillna(0.5)
-    by_cat = {}
-    for cat in CATEGORIES:
-        m = v.loc[v["activity_category"] == cat, VIBES].mean()
-        by_cat[cat] = {f: float(m[f]) if pd.notna(m[f]) else float(global_mean[f]) for f in VIBES}
-    return {"by_category": by_cat, "global": {f: float(global_mean[f]) for f in VIBES}}
-
-
 def load_spec() -> dict:
     return json.loads(SPEC_PATH.read_text())
-
-
-def feature_names() -> list[str]:
-    return [f"cat:{c}" for c in CATEGORIES] + ["price"] + [f"vibe:{v}" for v in VIBES]
 
 
 def transform(df: pd.DataFrame, spec: dict, w_cat: float) -> np.ndarray:
@@ -112,16 +94,8 @@ def query_vector(categories: list[str], max_price: int, spec: dict, w_cat: float
     return np.hstack([cats * w_cat, price, [neutral[f] for f in VIBES]])
 
 
-def load_places(fit_only: bool = False) -> pd.DataFrame:
-    """Places from data/places_v1.parquet.
-
-    fit_only=True  -> the 45,440 Google-verified places the model is fitted and evaluated on.
-    fit_only=False -> the full recommendation catalog: those plus 755 official NYC Parks / GreenThumb places
-                      (free, trustworthy, but no rating, hours or vibe data). They are never used to fit; they
-                      are assigned to their nearest cluster like any new place.
-    """
+def load_places() -> pd.DataFrame:
+    """The recommendation catalog (46,195 places) from the parquet file at SIDEQUEST_PLACES."""
     df = pd.read_parquet(DATA_PATH)
     df = df[df["activity_category"].isin(CATEGORIES) & df["price_final"].notna()]
-    if fit_only:
-        df = df[df["verified_by"] == "google"]
     return df.reset_index(drop=True)

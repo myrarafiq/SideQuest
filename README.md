@@ -4,7 +4,7 @@ One page: set up an outing (borough, group size, time), add what each person wan
 optional extras), and get **one deck of NYC places that fits the whole group**.
 
 This repo holds the **app only**: the fitted model and the decision logic that turns inputs into a deck.
-Fitting and evaluation live in the private [SideQuest-ML](https://github.com/SherryKhanW/SideQuest-ML) repo.
+Fitting and evaluation live in the [SideQuest-ML](https://github.com/SherryKhanW/SideQuest-ML) model repo.
 The product brief is in [docs/product_brief.md](docs/product_brief.md).
 
 **Live:** https://web-production-daaad8cc.up.railway.app (Railway project `sidequest`: a `web` service plus Postgres).
@@ -18,7 +18,7 @@ You need **both repos cloned side by side** in the same folder, and Python 3.10+
 ```
 your-folder/
 ├── SideQuest/        <- this repo
-└── SideQuest-ML/     <- private model repo (ask the CTO for access)
+└── SideQuest-ML/     <- model repo
 ```
 
 ```bash
@@ -34,7 +34,7 @@ python app.py
 Open http://127.0.0.1:5001.
 
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
-`SideQuest-ML/models/places_kmeans_v1/output/app/data/places_catalog.parquet`.
+`SideQuest-ML/data/places_v1.parquet`.
 
 ## What's here
 
@@ -42,12 +42,12 @@ If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQU
 |---|---|
 | `app.py` | Flask: `GET /` (the page), `GET /api/options` (form choices), `POST /api/recommend` (the deck) |
 | `model/model_v1.json` | **Fitted model:** K-means with 25 centroids over category, price and 8 vibe features |
-| `model/feature_spec.json`, `model/category_filters.json` | Feature order, the means used for missing values, and per-category card fields |
+| `model/feature_spec.json` | Feature order and the per-category means used for missing values |
 | `engine/` | **Decision logic:** `group.py` builds the shared deck (`recommend_room`); the others turn preferences into vectors and rank places |
 | `templates/index.html`, `static/` | The page (HTML + JavaScript) |
 
-`model/` and `engine/` are copied from `SideQuest-ML/models/places_kmeans_v1/output/app/` (made by
-`export_for_app.py`). **Don't edit them here; change SideQuest-ML and re-copy.**
+`model/` holds only fitted output, written into this repo by SideQuest-ML's `export_for_app.py`; don't edit it by hand.
+`engine/` is inference only: it applies the fitted centroids and the decision rules, and never fits or evaluates.
 
 The place catalog (46,195 places, including Google Places content) is **not** in this repo. It's read from your
 SideQuest-ML clone and is gitignored here.
