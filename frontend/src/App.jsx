@@ -60,8 +60,8 @@ function deckNotes(data) {
   return notes.join(" ");
 }
 
-function fieldText(key, value) {
-  return FIELD_LABELS[key] ? `${FIELD_LABELS[key]}: ${value}` : value;
+function fieldLabel(key) {
+  return FIELD_LABELS[key] || "";
 }
 
 function Check({ name, value, label, checked, onChange }) {
@@ -81,7 +81,7 @@ function MemberFields({ index, member, options, onChange }) {
 
   return (
     <fieldset className="member">
-      <legend>Person {index + 1}</legend>
+      <legend>{member.name.trim() || `Person ${index + 1}`}</legend>
       <div className="row">
         <label>
           Name <input name="name" maxLength={40} required value={member.name} onChange={(event) => patch({ name: event.target.value })} />
@@ -139,26 +139,34 @@ function MemberFields({ index, member, options, onChange }) {
   );
 }
 
-function PlaceCard({ card }) {
+function PlaceCard({ card, index }) {
   const fields = Object.entries(card.fields).filter(([key]) => key !== "summary" && key !== "tags");
   const tags = card.fields.tags || [];
   return (
     <li className="card">
+      <div className="card-top">
+        <p className="category">{card.category}</p>
+        <span className="rank">{String(index + 1).padStart(2, "0")}</span>
+      </div>
       <h3>
         {card.maps_uri ? (
           <a href={card.maps_uri} target="_blank" rel="noreferrer">{card.name}</a>
         ) : card.name}
       </h3>
-      <p className="category">{card.category}</p>
-      <ul className="facts">
+      <dl className="facts">
         {fields.map(([key, value]) => (
-          <li key={key}>{fieldText(key, value)}</li>
+          <div key={key}>
+            {fieldLabel(key) && <dt>{fieldLabel(key)}</dt>}
+            <dd>{value}</dd>
+          </div>
         ))}
-      </ul>
-      {tags.length > 0 && <p className="tags">{tags.join(" · ")}</p>}
+      </dl>
+      {tags.length > 0 && (
+        <p className="tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</p>
+      )}
       {card.fields.summary && <p className="summary">{card.fields.summary}</p>}
       <p className="for">
-        {card.for.length ? `Good for: ${card.for.join(", ")}` : "A shared pick for the group"}
+        {card.for.length ? `Good for ${card.for.join(", ")}` : "A shared pick for the group"}
       </p>
     </li>
   );
@@ -253,8 +261,11 @@ export default function App() {
 
   return (
     <main>
-      <h1>Side Quest</h1>
-      <p className="lede">Set up the outing, add what each person wants, and get one deck of places that fits the whole group.</p>
+      <header className="hero">
+        <p className="kicker">New York, together</p>
+        <h1>Side Quest</h1>
+        <p className="lede">Set up the outing, add what each person wants, and get one deck of places that fits the whole group.</p>
+      </header>
 
       <form id="plan-form" onSubmit={onSubmit}>
         <section>
@@ -313,7 +324,7 @@ export default function App() {
           )}
         </p>
         <ol id="deck" className="deck">
-          {result?.deck.map((card) => <PlaceCard key={card.id} card={card} />)}
+          {result?.deck.map((card, index) => <PlaceCard key={card.id} card={card} index={index} />)}
         </ol>
       </section>
     </main>
