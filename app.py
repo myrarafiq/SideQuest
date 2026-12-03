@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, request, send_from_directory
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CATALOG = ROOT.parent / "SideQuest-ML" / "data" / "places_v1.parquet"
@@ -62,6 +62,7 @@ engine = GroupRecommender(Recommender.load(places=places))   # loads the fitted 
 app = Flask(__name__)
 app.json.sort_keys = False      # keep each card's fields in their per-category order
 TOGGLES = ["kids", "outdoors", "nightlife"]
+DIST = ROOT / "frontend" / "dist"   # production build of the React app (Vite)
 
 
 def parse_room(body):
@@ -107,7 +108,11 @@ def parse_members(body, size):
 
 @app.get("/")
 def home():
-    return render_template("index.html")
+    """Serve the built React app. In development, use the Vite server instead (it proxies /api here)."""
+    if not (DIST / "index.html").is_file():
+        return ("Frontend build not found. For local development run: "
+                "cd frontend && npm install && npm run dev", 503)
+    return send_from_directory(DIST, "index.html")
 
 
 @app.get("/api/options")
@@ -132,6 +137,14 @@ def recommend():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(result)
+
+
+@app.get("/<path:filename>")
+def frontend_asset(filename):
+    """JS, CSS, and other files emitted by `npm run build`."""
+    if (DIST / filename).is_file():
+        return send_from_directory(DIST, filename)
+    return ("Not found", 404)
 
 
 if __name__ == "__main__":

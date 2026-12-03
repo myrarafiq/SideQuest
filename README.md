@@ -13,7 +13,7 @@ table, run `DATABASE_URL=<postgres url> python scripts/load_catalog.py`.
 
 ## Run it locally
 
-You need **both repos cloned side by side** in the same folder, and Python 3.10+:
+You need **both repos cloned side by side** in the same folder, Python 3.10+, and Node.js:
 
 ```
 your-folder/
@@ -28,10 +28,24 @@ cd SideQuest
 python3 -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+```
+
+Use two terminals from `SideQuest`.
+
+Terminal 1 (API):
+
+```bash
+source venv/bin/activate          # Windows: venv\Scripts\activate
 python app.py
 ```
 
-Open http://127.0.0.1:5001.
+Terminal 2 (page):
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+Open the Vite URL, http://127.0.0.1:5173. The dev server proxies `/api` to Flask on port 5001.
 
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
 `SideQuest-ML/data/places_v1.parquet`.
@@ -40,11 +54,11 @@ If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQU
 
 | Path | What |
 |---|---|
-| `app.py` | Flask: `GET /` (the page), `GET /api/options` (form choices), `POST /api/recommend` (the deck) |
+| `app.py` | Flask: `GET /api/options` (form choices), `POST /api/recommend` (the deck). `GET /` serves the built React app |
 | `model/model_v1.json` | **Fitted model:** K-means with 25 centroids over category, price and 8 vibe features |
 | `model/feature_spec.json` | Feature order and the per-category means used for missing values |
 | `engine/` | **Decision logic:** `group.py` builds the shared deck (`recommend_room`); the others turn preferences into vectors and rank places |
-| `templates/index.html`, `static/` | The page (HTML + JavaScript) |
+| `frontend/` | React + Vite page. `npm run dev` for development; `npm run build` writes `frontend/dist/`, which Flask serves |
 
 `model/` holds only fitted output, written into this repo by SideQuest-ML's `export_for_app.py`; don't edit it by hand.
 `engine/` is inference only: it applies the fitted centroids and the decision rules, and never fits or evaluates.
