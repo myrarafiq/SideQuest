@@ -1,7 +1,7 @@
 body {
   margin: 0;
-  background: #f7f1e8;
-  color: #1d1910;
+  background: #fff1f5;
+  color: #3f2430;
   font: 16px/1.45 system-ui, sans-serif;
 }
 
@@ -22,7 +22,7 @@ h3 { font-size: 1.05rem; }
 
 .lede, .note {
   margin: 0.2rem 0 0;
-  color: #4a4338;
+  color: #8d5b6c;
 }
 
 form {
@@ -31,11 +31,11 @@ form {
 }
 
 fieldset {
-  border: 1px solid #d9cbb9;
+  border: 1px solid #f0c2d0;
   border-radius: 8px;
   padding: 0.7rem 0.8rem 0.8rem;
   margin: 0.6rem 0 0;
-  background: #fffdf9;
+  background: #fff8fa;
 }
 
 legend {
@@ -72,18 +72,22 @@ label.check {
   margin-top: 0.7rem;
   font-size: 0.85rem;
   font-weight: 600;
-  color: #4a4338;
+  color: #8d5b6c;
 }
 
 input, select {
   font: inherit;
   padding: 0.45rem 0.55rem;
-  border: 1px solid #c9b8a4;
+  border: 1px solid #e7a8bc;
   border-radius: 6px;
-  background: #fffdf9;
+  background: #fff8fa;
+  color: #3f2430;
 }
 
-input[type=checkbox] { padding: 0; }
+input[type=checkbox] {
+  padding: 0;
+  accent-color: #e989a8;
+}
 
 button {
   font: inherit;
@@ -92,8 +96,8 @@ button {
   padding: 0.55rem 1rem;
   border: 0;
   border-radius: 6px;
-  background: #bd866a;
-  color: #1d1910;
+  background: #e989a8;
+  color: #3f2430;
   cursor: pointer;
 }
 
@@ -105,7 +109,7 @@ button:disabled {
 .message {
   margin-top: 1rem;
   padding: 0.6rem 0.7rem;
-  background: #f3e0d6;
+  background: #fbd6e3;
   border-radius: 6px;
 }
 
@@ -118,8 +122,8 @@ button:disabled {
 }
 
 .card {
-  background: #fffdf9;
-  border: 1px solid #d9cbb9;
+  background: #fff8fa;
+  border: 1px solid #f0c2d0;
   border-radius: 10px;
   padding: 0.8rem 0.9rem;
 }
@@ -129,7 +133,7 @@ button:disabled {
   font-size: 0.8rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8a6a55;
+  color: #c46b88;
 }
 
 .facts {
@@ -145,8 +149,8 @@ button:disabled {
   font-size: 0.9rem;
 }
 
-.tags { color: #6d3f2c; }
-.summary { color: #4a4338; }
+.tags { color: #b14d72; }
+.summary { color: #8d5b6c; }
 .for { font-weight: 600; }
 
-a { color: #6d3f2c; }
+a { color: #b14d72; }
