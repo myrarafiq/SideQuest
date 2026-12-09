@@ -341,49 +341,53 @@ count, and versions; `user_activity_exposures` stores each user's exposure,
 nullable vote, and the exact item vector snapshot; `recommendation_decks`
 makes a round retry deterministic. No vector DB or `pgvector` is needed.
 
-### Shehreyar's concrete full-stack tasks
+### Shehreyar — full-stack website and model-endpoint integration
 
-1. Build the guest username/create-room/join-room/lobby screens using the
-   existing Flask public endpoints. Keep the guest session token; derive the
-   current user from that session on server calls. Do not call FastAPI from
-   React or put the service token in browser code.
-2. Build the intake UI for shared borough and each member's availability and
-   wheelchair requirement. Keep the preference form as versioned logging
-   data only; do not send it as ranking input.
-3. Build the voting card, Yes/No controls, aggregate threshold progress,
-   round state, success/no-match results, and recovery UI. Show the exact
-   approval count (for example, “3 of 4 needed”), not individual votes.
-4. Treat the Flask response as the only client contract. Render cards returned
-   by Flask, whose backend uses the FastAPI ordered activity IDs. Handle
-   `cold_start` and `personalized` as backend metadata; do not display private
-   model scores.
-5. Handle empty eligible pools, full/closed rooms, stale rounds, duplicate
-   vote submissions, disconnected members, loading states, and retryable
-   server failures. Refreshing the page must not create a second vote.
-6. Match field names and state transitions in this section with the Flask
-   backend before coding against mocked responses. Keep mobile, keyboard, and
-   screen-reader operation in the acceptance pass.
+Shehreyar owns the SideQuest website end to end: React screens, Flask room
+APIs, app-owned room/session/vote tables, and calling the ready-made model
+endpoints described above. He does **not** need to implement user embeddings,
+item features, training, group scoring, or the model-owned Postgres tables.
 
-### My backend/model tasks
+1. Build the guest username/create-room/join-room/lobby screens and the
+   corresponding public Flask APIs. Keep the guest session token; Flask must
+   resolve the current username from that session.
+2. Implement shared borough and each member's availability/wheelchair intake,
+   app-owned hard filtering, form logging, rooms/rounds/votes/matches
+   persistence, and the public room-state APIs. Preserve the agreed rules:
+   unknown hours may pass but must be labeled unknown; unknown wheelchair
+   access fails when a member requires it; price is never a hard cutoff.
+3. From Flask only, call `POST /internal/v1/recommendations` once the round
+   and eligible activity IDs are locked. Pass stable room/round IDs, the
+   normalized member usernames, threshold, `master_id` values, exclusions,
+   deck size, and `sidequest_personal_content_21_v1`. Save the returned order
+   and hydrate those IDs to the cards sent to React.
+4. After committing a valid Yes/No to the app's canonical vote table, forward
+   it through `PUT /internal/v1/feedback`. Use an outbox/retry so service
+   downtime cannot lose feedback. Send the session-derived user ID; never
+   accept an arbitrary user ID from the browser.
+5. Build the voting card, aggregate threshold progress, round state,
+   success/no-match results, and recovery UI. Show the required count (e.g.
+   “3 of 4 needed”), not individual votes. Treat `cold_start` and
+   `personalized` as opaque backend modes; never display model scores.
+6. Do not call FastAPI directly from React, expose its service token, recreate
+   its model tables, or change its feature/schema contract. Handle empty
+   pools, stale rounds, duplicate votes, disconnections, and retryable errors.
+   Keep the site responsive and accessible.
 
-1. Own Flask room/session/vote persistence and keep it canonical for room
-   state. Apply borough/time/wheelchair hard filters before sending eligible
-   IDs to the recommender. Unknown hours follow the current documented rule
-   (allowed but labeled unknown); unknown wheelchair access fails when needed.
-2. Add the Flask recommender client using `httpx`, internal service URL/token,
-   strict request/response validation, timeouts, and safe error handling.
-   Persist the returned activity order; never let a frontend retry create a
-   different deck for the same round.
-3. Add canonical votes plus an outbox/retry path to call FastAPI feedback
-   after a committed vote. Preserve No vs missing, and only forward votes for
-   activities actually exposed to that participant.
-4. Review and apply the recommender migration only after the room ID, round
-   ID, and normalized username formats are fixed. Give the deployed service a
-   least-privilege database role; never put the supplied database password in
-   code or commit history.
-5. Evaluate the cold-start and learned modes on pilot data before making any
-   product quality claim. Record model version, feature schema, eligible
-   pool, exposure order, and threshold for every round.
+### You and me — model backend
+
+1. Own `SideQuest-ML/backend/recommender_api/`: FastAPI endpoints, real
+   catalog cache and feature schema, per-user profile lifecycle, group scorer,
+   exposure/vote model tables, and model-service deployment.
+2. Keep the internal endpoint contract stable and tell Shehreyar before any
+   request/response or feature-schema change. Return activity IDs and ranker
+   mode only; never expose per-user coefficients or probabilities.
+3. Provide the model migration and runtime configuration. Apply it only after
+   app/model ID formats are agreed; room/session/vote tables remain
+   Shehreyar's app-owned schema.
+4. Support his Flask adapter, help diagnose integration issues, and review
+   pilot logs/metrics. The 20-vote minimum and `C=3` remain provisional; do
+   not claim production quality from the synthetic experiment.
 
 ## 8. Delivery phases and acceptance criteria
 
@@ -437,9 +441,10 @@ makes a round retry deterministic. No vector DB or `pgvector` is needed.
 
 ### Phase F — FastAPI model service deployment (you and me)
 
-- Finish the app-to-FastAPI adapter and retry/outbox path, then apply the
-  reviewed model migration to a staging database. The current migration is a
-  draft and the live database has not been changed.
+- Shehreyar finishes the Flask-to-FastAPI endpoint integration and feedback
+  outbox/retry. We review request/response compatibility together.
+- We apply the reviewed model migration to a staging database. The current
+  migration is a draft and the live database has not been changed.
 - Deploy `SideQuest-ML/backend/recommender_api/` as its own Railway service
   with one worker, `DATABASE_URL`, and a new service token in Railway
   variables. Set Flask's `RECOMMENDER_BASE_URL` and matching token in its
