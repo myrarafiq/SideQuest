@@ -32,22 +32,40 @@ source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Use two terminals from `SideQuest`.
+Use three terminals from the parent folder containing both repos. The local
+ignored `.env` files are already configured in this workspace. On a fresh
+clone, copy each repo's `.env.example` to `.env`, fill in the Railway
+`DATABASE_URL`, and put the same private `RECOMMENDER_SERVICE_TOKEN` in both.
 
-Terminal 1 (API):
+Terminal 1 (FastAPI recommender):
 
 ```bash
+cd SideQuest-ML/backend/recommender_api
+.venv/bin/uvicorn app.main:app --reload --env-file .env --port 8000
+```
+
+Terminal 2 (Flask app API):
+
+```bash
+cd SideQuest
 source venv/bin/activate          # Windows: venv\Scripts\activate
 python app.py
 ```
 
-Terminal 2 (page):
+Terminal 3 (page):
 
 ```bash
+cd SideQuest
 cd frontend && npm install && npm run dev
 ```
 
 Open the Vite URL, http://127.0.0.1:5173. The dev server proxies `/api` to Flask on port 5001.
+
+FastAPI health is at http://127.0.0.1:8000/health and catalog cache status is
+at http://127.0.0.1:8000/v1/catalog/status. Recommendation calls still need
+the model-storage migration and Flask service adapter before an end-to-end
+room can use them. Do not run the draft migration against Railway as part of
+local setup.
 
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
 `SideQuest-ML/data/places_v1.parquet`.

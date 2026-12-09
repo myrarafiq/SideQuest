@@ -128,24 +128,33 @@ individual embeddings belong to simulated IDs. The 80 simulated training
 votes/person, logistic `C=3`, and online learning rate `0.08` are not validated
 production settings.
 
-Therefore:
+The new FastAPI service now has a real-catalog feature cache, per-person
+profile storage design, an internal ranking endpoint, and a feedback endpoint.
+It uses the current app's 21D content representation, not the synthetic
+experiment's 13+8 representation. Therefore:
 
 - Do not ship the synthetic vectors or call the reported score a production
   prediction.
 - Do not feed the logging-only form fields into the live scorer.
-- For the first data-collection pilot, use a transparent eligible-candidate
-  fallback (quality/popularity plus category diversity, with a random tie
-  break), behind a `ranker_version` flag. This is a collection baseline, not
-  personalized ML.
-- Keep the per-person scorer behind an interface/shadow path. Turn on live
-  scoring only after feature mapping and real-user offline evaluation.
+- New users start with a neutral zero vector marked `cold_start`; that vector
+  is stored per user but never used as a learned preference. If any group
+  member is cold-start, the service uses a transparent catalog-quality plus
+  category-diversity fallback for the group.
+- After at least 20 explicit exposures per person with both Yes and No labels
+  (a tentative, configurable threshold), the service refits that person's
+  logistic model and can use the learned group scorer when every member is
+  trained. Treat this as a monitored pilot policy, not a validated model claim.
+- The app's normalized username is the temporary `user_id`. Because usernames
+  are not authenticated, a later claimant could inherit the old profile; keep
+  this limitation visible and migrate to a durable opaque identity when the
+  product adds authentication.
 
 ### Correct group objective for 75%
 
-The current experiment ranks by the product \(\prod_u p_{u,j}\), which is the
-probability all members accept activity \(j\). That aligns with unanimity,
-not the new 75% rule. If/when the individual model is used, keep each member's
-probability separate and rank by the probability of reaching the configured
+The previous experiment ranked by the product \(\prod_u p_{u,j}\), which is
+the probability all members accept activity \(j\). That aligns with unanimity,
+not the new 75% rule. The FastAPI individual model keeps each member's
+probability separate and ranks by the probability of reaching the configured
 threshold:
 
 \[
@@ -155,10 +164,10 @@ S(j)=P\!\left(\sum_{u=1}^{N}Y_{u,j}\ge k\right),
 \]
 
 This is a Poisson-binomial tail probability under conditional independence.
-Implement it with a small dynamic program for the group size, rather than
-using the unanimity product when `k < N`. No shared preference embedding is
-introduced. The form answers remain log-only; later model learning uses actual
-per-person votes and the logged exposure context.
+The FastAPI scorer computes it with a small dynamic program for the group size,
+rather than using the unanimity product when `k < N`. No shared preference
+embedding is introduced. The form answers remain log-only; model learning uses
+actual per-person votes and the logged exposure context.
 
 ### Real feedback to collect
 
@@ -195,7 +204,7 @@ Suggested tables (names are flexible):
 | `votes` | round, user key, activity ID, Yes/No, timestamp; unique `(round_id, user_key, activity_id)`. |
 | `matches` | room/round, activity ID, threshold and Yes count, created timestamp; one final match per room. |
 | `interaction_events` | pseudonymous event type plus safe room/round/activity metadata for analytics. |
-| `user_embeddings` (later) | username/user key, vector, bias, feature/model version, last update. Votes remain the source of truth. |
+| Recommender-owned tables (draft in `SideQuest-ML/backend/recommender_api/migrations/001_preference_storage.sql`) | `recommendation_decks`, `user_activity_exposures`, and `user_preference_models`; one separate feature-versioned vector per username. The app's vote table remains the room system's canonical vote record. |
 
 The agreed MVP uses username as the user key. Normalize before checking
 conflicts, enforce uniqueness in the database to handle simultaneous joins,
@@ -230,77 +239,160 @@ GET    /api/rooms/<code>/result            -> final match or recovery state
 Return participant-safe JSON; don’t serialize private form payloads or other
 members' votes into public room state. Use stable SideQuest activity IDs.
 
-## 7. Work split
+## 7. Recommender API handoff contract
 
-### You — model and backend
+The new service lives in `SideQuest-ML/backend/recommender_api/` and uses
+FastAPI. Flask remains the public app backend and room authority. The browser
+must call Flask only; Flask calls FastAPI server-to-server using
+`X-Service-Token`. Do not expose the token or FastAPI internal routes in the
+frontend.
 
-1. **Agree the contract with Shehreyar first:** room states, field names,
-   threshold count, and vote payloads.
-2. **Database and session identity:** migrations for username leases, rooms,
-   members, rounds, votes, and matches; atomic username/code uniqueness and
-   session-token validation.
-3. **Room/vote API:** create/join, readiness, constraints/form capture,
-   round state, vote idempotency, 75% threshold calculation, deterministic
-   match persistence, and no-match recovery.
-4. **Hard-filter engine:** shared borough; intersection of personal times;
-   wheelchair-any-means-confirmed-accessible. Ensure form answers are absent
-   from filter/ranking calls.
-5. **Ranking adapter:** define `rank_candidates(room, cohort, eligible,
-   seen_ids, ranker_version)`. Start with the agreed neutral baseline;
-   preserve a shadow-model interface. Document that the product score must
-   become the threshold tail probability before a future learned rollout.
-6. **Logging and experiment export:** log exposure/order/form/votes/threshold
-   and export a clean pseudonymous dataset. Keep missing votes distinct from
-   No, and unseen candidates unlabeled.
-7. **Model readiness note:** map the 47,077-activity experiment schema to the
-   SideQuest catalog or explicitly defer it; record feature version and
-   model evaluation requirements. Do not transfer synthetic user embeddings.
-8. **Backend deployment:** migrations, environment variables, health check,
-   and Railway staging service/database configuration.
+### What the model is
 
-### Shehreyar — full stack
+- The model service loads the current real SideQuest activity catalog from
+  Railway's existing `public.places_catalog` table and caches 46,195 activities
+  in process memory at startup. Its checked-in item feature schema is
+  `sidequest_personal_content_21_v1`: 12 category bits, normalized catalog
+  price, and 8 category-imputed vibe features. Price is an item feature, never
+  a hard cutoff. The preference form is not sent to the model API.
+- A user embedding is a separate 21-value logistic coefficient vector plus a
+  bias for that user: \(P(Yes\mid u,i)=\sigma(\theta_u^T x_i+b_u)\). There is
+  no shared group preference vector. The 47,077-item synthetic experiment
+  schema and its reported AUC/group metrics are not the production schema or a
+  forecast for this API.
+- On the first recommendation request, FastAPI creates a zero-vector row for
+  each unseen member with `model_status=cold_start`. It does not score with
+  that untrained vector. It reuses a `trained` row for the same normalized
+  username and feature schema on later requests.
+- A member becomes trainable after 20 labeled exposures by default, with both
+  Yes and No labels. `MODEL_MIN_VOTES=20` and `MODEL_LOGISTIC_C=3.0` are
+  tentative implementation defaults, not values validated on real users.
+  Votes refit only that user's logistic model from their own exposures.
+- If even one member has no compatible trained row, the group uses the
+  transparent catalog-quality/category-diversity cold-start ranking. When all
+  members are trained, rank by the Poisson-binomial probability that at least
+  \(k=\lceil0.75N\rceil\) members say Yes. For four members, \(k=3\).
+- The FastAPI service never returns individual vectors or member probabilities.
+  Flask owns the room threshold decision and public vote state.
 
-1. **Username screen:** claim username, show already-in-use response, persist
-   the returned guest session token, and handle expired leases.
-2. **Create/join screens:** create room, display/copy unique code, join by
-   code, show participant names/readiness, and handle invalid/full/closed room.
-3. **Lobby/intake UI:** show shared borough; per-person availability and
-   wheelchair choice; collect the existing form as logging-only; indicate
-   which hard fields remain incomplete. Do not show one member another
-   member's private votes or form values.
-4. **Voting UI:** shared activity card, explicit Yes/No buttons, progress,
-   pending state, aggregate threshold (for example 2/3), next-round state,
-   and matched/no-match pages. Make vote submission idempotent on refresh.
-5. **Room/settings UX:** set the agreement percentage before voting (default
-   75%); show the resulting integer count for the current group size; freeze
-   it once voting starts.
-6. **API integration:** wire the UI to the agreed endpoints and handle
-   loading, stale-round, disconnected participant, empty-candidate, and
-   server-error states.
-7. **Responsive and accessibility pass:** mobile layout, keyboard access,
-   clear focus, and non-swipe controls.
-8. **Frontend deployment:** build the static assets expected by Flask and
-   verify the feature branch against Railway staging, not the live service.
+### Exact internal calls Flask must make
 
-### Shared tasks
+Once the round is locked and hard filters have produced the eligible catalog
+IDs, Flask calls `POST /internal/v1/recommendations` with the internal service
+token:
 
-- Review the data contract and room-state machine before parallel coding.
-- Walk through two-, three-, four-, and five-person thresholds. For 75%, the
-  required counts are 2/2, 3/3, 3/4, and 4/5.
-- Agree how expired/absent users, room expiry, code retry, and a no-match
-  after five rounds behave.
-- Run an end-to-end local session, then staging with two browsers and
-  concurrent votes. Review logs for privacy before inviting real pilot users.
-- Keep the existing Railway production service untouched until staging
-  acceptance is complete.
+```json
+{
+  "room_id": "stable-room-id",
+  "round_id": "stable-round-id",
+  "member_ids": ["normalized-username-a", "normalized-username-b"],
+  "threshold": 0.75,
+  "eligible_activity_ids": ["places_catalog.master_id-1", "places_catalog.master_id-2"],
+  "exclude_activity_ids": [],
+  "deck_size": 8,
+  "feature_schema_version": "sidequest_personal_content_21_v1"
+}
+```
+
+The API returns `recommendations: [{activity_id, position}]`,
+`eligible_pool_size`, `required_yes_count`, `mode` (`cold_start` or
+`personalized`), `ranker_version`, and `feature_schema_version`. Flask persists
+that deck under the round and hydrates the IDs into the card fields it sends
+to the browser. Keep `round_id` stable on retries: FastAPI stores an immutable
+deck by room/round and returns the same response for an identical retry; a
+different request for an already-created round gets a conflict.
+
+After Flask validates and commits a participant's explicit vote to the room's
+canonical vote table, it forwards `PUT /internal/v1/feedback`:
+
+```json
+{
+  "room_id": "stable-room-id",
+  "round_id": "stable-round-id",
+  "user_id": "normalized-username-a",
+  "activity_id": "places_catalog.master_id-1",
+  "vote": true
+}
+```
+
+The body is made by Flask from the authenticated guest session and the
+accepted vote, not copied from an arbitrary client-supplied `user_id`. The API
+requires a matching exposure row, so an unseen card cannot become a No. Use a
+transactional outbox/retry in Flask so a temporary FastAPI outage does not
+lose model feedback after the vote has been saved. Calls are idempotent by
+room, round, member, and activity.
+
+Operational routes are `GET /health`, `GET /ready`, and
+`GET /v1/catalog/status`. `/ready` will stay unavailable until the recommender
+SQL migration has been applied. The FastAPI service needs `DATABASE_URL` and
+`RECOMMENDER_SERVICE_TOKEN`; Flask needs `RECOMMENDER_BASE_URL` and the same
+service token. Keep secrets only in local ignored env files/Railway variables.
+
+### Current database facts and migration boundary
+
+The Railway database currently has only `places_catalog` (46,195 rows); there
+are no app room/vote or model tables. All current `master_id` values are unique
+in the data but there is no database key/index. The current catalog import
+uses `if_exists="replace"`, which would drop added constraints, so do not add
+a catalog foreign key until that loader is changed. The model SQL is a draft
+and has **not** been run against Railway. Its `user_preference_models` key is
+`(user_id, feature_schema_version)` and stores status, vector, bias, vote
+count, and versions; `user_activity_exposures` stores each user's exposure,
+nullable vote, and the exact item vector snapshot; `recommendation_decks`
+makes a round retry deterministic. No vector DB or `pgvector` is needed.
+
+### Shehreyar's concrete full-stack tasks
+
+1. Build the guest username/create-room/join-room/lobby screens using the
+   existing Flask public endpoints. Keep the guest session token; derive the
+   current user from that session on server calls. Do not call FastAPI from
+   React or put the service token in browser code.
+2. Build the intake UI for shared borough and each member's availability and
+   wheelchair requirement. Keep the preference form as versioned logging
+   data only; do not send it as ranking input.
+3. Build the voting card, Yes/No controls, aggregate threshold progress,
+   round state, success/no-match results, and recovery UI. Show the exact
+   approval count (for example, “3 of 4 needed”), not individual votes.
+4. Treat the Flask response as the only client contract. Render cards returned
+   by Flask, whose backend uses the FastAPI ordered activity IDs. Handle
+   `cold_start` and `personalized` as backend metadata; do not display private
+   model scores.
+5. Handle empty eligible pools, full/closed rooms, stale rounds, duplicate
+   vote submissions, disconnected members, loading states, and retryable
+   server failures. Refreshing the page must not create a second vote.
+6. Match field names and state transitions in this section with the Flask
+   backend before coding against mocked responses. Keep mobile, keyboard, and
+   screen-reader operation in the acceptance pass.
+
+### My backend/model tasks
+
+1. Own Flask room/session/vote persistence and keep it canonical for room
+   state. Apply borough/time/wheelchair hard filters before sending eligible
+   IDs to the recommender. Unknown hours follow the current documented rule
+   (allowed but labeled unknown); unknown wheelchair access fails when needed.
+2. Add the Flask recommender client using `httpx`, internal service URL/token,
+   strict request/response validation, timeouts, and safe error handling.
+   Persist the returned activity order; never let a frontend retry create a
+   different deck for the same round.
+3. Add canonical votes plus an outbox/retry path to call FastAPI feedback
+   after a committed vote. Preserve No vs missing, and only forward votes for
+   activities actually exposed to that participant.
+4. Review and apply the recommender migration only after the room ID, round
+   ID, and normalized username formats are fixed. Give the deployed service a
+   least-privilege database role; never put the supplied database password in
+   code or commit history.
+5. Evaluate the cold-start and learned modes on pilot data before making any
+   product quality claim. Record model version, feature schema, eligible
+   pool, exposure order, and threshold for every round.
 
 ## 8. Delivery phases and acceptance criteria
 
 ### Phase A — contract and branch
 
-- Create `feature/room-code-voting-mvp` from the intended SideQuest base.
-- Lock API JSON schema, group size, max rounds, readiness, and no-match
-  behavior in a short shared decision log.
+- Continue work on the already-created and pushed
+  `feature/room-code-voting-mvp` branch.
+- Review this model API handoff with Shehreyar; lock user/room/round IDs,
+  public Flask response schemas, group size, max rounds, and no-match behavior.
 - Confirm whether borough permits one or several values.
 
 ### Phase B — room vertical slice
@@ -342,6 +434,21 @@ members' votes into public room state. Use stable SideQuest activity IDs.
 - Export impression/vote data with stable IDs and no fabricated labels.
 - Start a small consented pilot only after teammate review of the data notice
   and retention period.
+
+### Phase F — FastAPI model service deployment (you and me)
+
+- Finish the app-to-FastAPI adapter and retry/outbox path, then apply the
+  reviewed model migration to a staging database. The current migration is a
+  draft and the live database has not been changed.
+- Deploy `SideQuest-ML/backend/recommender_api/` as its own Railway service
+  with one worker, `DATABASE_URL`, and a new service token in Railway
+  variables. Set Flask's `RECOMMENDER_BASE_URL` and matching token in its
+  Railway variables; never put the token in React or source control.
+- Verify `/health`, `/ready`, and `/v1/catalog/status`; make a staged round,
+  confirm eight activity IDs hydrate to the expected cards, send votes, and
+  confirm each user's own profile row changes after its training threshold.
+- Keep production traffic off until staging validates room authorization,
+  hard filters, retry handling, data privacy, and cold-start/personalized modes.
 
 ## 9. Experiment packet for the team
 
@@ -429,5 +536,5 @@ The owners should lock these before implementation begins:
 | Deck | Eight items/round; five rounds maximum, then explicit no-match recovery. |
 | Votes | One Yes/No per person/activity; private; pending is not a vote. |
 | Username | Normalize and reserve while active; guest names are not verified identity. |
-| Live ranker | Feasible, diverse baseline first; learned scorer shadow/deferred until real-data evaluation. |
+| Live ranker | Cold-start groups use the quality/diversity fallback; groups with a trained vector for every member use the individual logistic threshold scorer. The 20-vote and `C=3` settings are pilot defaults to monitor and retune. |
 
