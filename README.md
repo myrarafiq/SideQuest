@@ -1,5 +1,7 @@
 # Side Quest
 
+**Next MVP plan:** see [the room-code, per-person constraints, 75% voting, and model-integration plan](docs/mvp_room_voting_plan.md). That plan records the newer owner decisions; this README below describes the current prototype.
+
 One page: set up an outing (borough, group size, time), add what each person wants (budget, activities,
 optional extras), and get **one deck of NYC places that fits the whole group**.
 
