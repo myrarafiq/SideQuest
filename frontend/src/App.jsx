@@ -703,7 +703,14 @@ function Voting({ state, code, refresh, leave }) {
         <div className="dealing"><span /><span /><span /></div>
         <h2>Dealing round {round.round_no || 1}…</h2>
         <p className="muted">Picking 8 spots for your group.</p>
-        {state.model_error && <p className="banner">Having trouble getting cards. Retrying automatically…</p>}
+        {state.model_error ? (
+          <>
+            <p className="banner">Couldn't load the cards. You can retry or leave the room.</p>
+            {state.is_creator && <p className="hint">Host detail: {state.model_error}</p>}
+            <button className="btn btn-secondary" onClick={refresh}>Try again</button>
+          </>
+        ) : null}
+        <button className="link center" onClick={leave}>Leave room</button>
       </section>
     );
   }
