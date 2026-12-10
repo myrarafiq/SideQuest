@@ -2,8 +2,8 @@
 
 **Next MVP plan:** see [the room-code, per-person constraints, 75% voting, and model-integration plan](docs/mvp_room_voting_plan.md). That plan records the newer owner decisions; this README below describes the current prototype.
 
-One page: set up an outing (borough, group size, time), add what each person wants (budget, activities,
-optional extras), and get **one deck of NYC places that fits the whole group**.
+Set up an outing (borough, group size, time), collect each person's activities, budget, and extra filters,
+and get **one deck of NYC places that fits the group**.
 
 This repo holds the **app only**: the fitted model and the decision logic that turns inputs into a deck.
 Fitting and evaluation live in the [SideQuest-ML](https://github.com/SherryKhanW/SideQuest-ML) model repo.
@@ -70,6 +70,43 @@ be updated from GitHub after that branch is merged before Flask sends traffic.
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
 `SideQuest-ML/data/places_v1.parquet`.
 
+## Rooms and voting
+
+Guests claim a username, review the data-use notice, and the host creates a room and shares its code or
+`/join/<code>` link. Each person enters availability, wheelchair needs, at least one activity category,
+a max price, and an extras choice. Categories from the group are combined, the lowest budget applies, and
+selected extras filter the candidate pool. Everyone votes Yes/No on each card in the same deck at their
+own pace; each person can move on immediately after voting. The group finishes the full deck before a match is chosen. A
+match uses the host's required Yes count, which defaults to 75% rounded up and capped below the full
+group (1/2, 2/3, 3/4, 4/5). The host can adjust it in the lobby; if no card reaches that count, the host
+can continue to another deck.
+Each round is 8 cards, up to 5 rounds; then the host can keep going or revise the borough and times.
+
+- `rooms/service.py`: rooms, consent acknowledgments, intake versions, rounds, votes, and the configurable
+  Yes count are stored in Postgres. `app_events` records important room, preference, vote, and result events.
+  There's no background worker: votes and polls advance a card once everyone has voted.
+- `rooms/catalog.py`: filters by borough, group category choices, lowest member budget, selected extras,
+  shared-window opening hours, and confirmed wheelchair access when anyone needs it.
+- `rooms/model_client.py`: Flask calls the recommender service (`SideQuest-ML/backend/recommender_api`)
+  server-to-server for each round's deck, and forwards every vote through an outbox so an outage loses nothing.
+- `frontend/src/App.jsx`: the screens (username, create/join, lobby, voting, match / no match).
+
+The onboarding notice explains that availability, access needs, preferences, places shown, and votes are
+stored under the participant's username. Participants acknowledge this before entering a room; votes update
+their individual recommender profile. The app stores structured participation events rather than raw
+keystrokes or background polling requests.
+
+Local setup (once): start a Postgres for the room tables, then add `APP_DATABASE_URL`,
+`RECOMMENDER_BASE_URL`, `RECOMMENDER_SERVICE_TOKEN` and `MODEL_USER_PREFIX=dev-` to `.env`
+(see `.env.example`). The tables are created on start.
+
+```bash
+docker run -d --name sidequest-pg -e POSTGRES_PASSWORD=<pick one> -e POSTGRES_DB=sidequest -p 127.0.0.1:55433:5432 postgres:16
+```
+
+Tests: `pip install pytest && pytest tests` (the room-flow tests need `APP_DATABASE_URL`; each uses a
+throwaway schema).
+
 ## What's here
 
 | Path | What |
@@ -89,7 +126,7 @@ SideQuest-ML clone and is gitignored here.
 ## How a deck is made
 
 1. **Room:** borough(s), group size and time.
-2. **Each person:** max spend, activities, optional extras (kid-friendly, outdoors, late night & drinks) and wheelchair access.
+2. **Each person:** max spend, activities, selected extras (kid-friendly, outdoors, late night & drinks) and wheelchair access.
 3. **Hard limits** are never broken:
    - the chosen boroughs,
    - the **lowest** budget in the group,
