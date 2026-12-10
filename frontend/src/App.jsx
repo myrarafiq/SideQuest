@@ -30,10 +30,31 @@ export default function App() {
   const [me, setMe] = useState(null);
   const [error, setError] = useState("");
   const [options, setOptions] = useState(null);
+  const [optionsError, setOptionsError] = useState(false);
   const pendingCode = useMemo(joinCodeFromUrl, []);
 
   useEffect(() => {
-    api("GET", "/api/options").then(setOptions).catch(() => {});
+    let stopped = false;
+    let retryTimer;
+    const loadOptions = async () => {
+      try {
+        const result = await api("GET", "/api/options");
+        if (!stopped) {
+          setOptions(result);
+          setOptionsError(false);
+        }
+      } catch {
+        if (!stopped) {
+          setOptionsError(true);
+          retryTimer = setTimeout(loadOptions, POLL_MS);
+        }
+      }
+    };
+    loadOptions();
+    return () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+    };
   }, []);
 
   const loadMe = useCallback(async () => {
@@ -72,7 +93,8 @@ export default function App() {
     screen = error ? <div className="panel"><ErrorText>{error}</ErrorText>
       <button className="btn" onClick={loadMe}>Try again</button></div> : <Loading />;
   } else if (me.active_room) {
-    screen = <Room code={me.active_room} options={options} onExit={exitRoom} onSessionLost={signOut} />;
+    screen = <Room code={me.active_room} options={options} optionsError={optionsError}
+      onExit={exitRoom} onSessionLost={signOut} />;
   } else {
     screen = <Home me={me} initialCode={pendingCode} onEntered={loadMe} onSignOut={signOut} />;
   }
@@ -192,7 +214,7 @@ function Home({ me, initialCode, onEntered, onSignOut }) {
 }
 
 // -- room ----------------------------------------------------------------------------------------------
-function Room({ code, options, onExit, onSessionLost }) {
+function Room({ code, options, optionsError, onExit, onSessionLost }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState("");
   const timer = useRef(null);
@@ -238,7 +260,7 @@ function Room({ code, options, onExit, onSessionLost }) {
 
   if (!state) return error ? <div className="panel"><ErrorText>{error}</ErrorText></div> : <Loading label="Opening room…" />;
 
-  const common = { state, code, refresh, leave, options };
+  const common = { state, code, refresh, leave, options, optionsError };
   return (
     <>
       {error && <p className="banner">Connection trouble: {error} Retrying…</p>}
@@ -283,7 +305,7 @@ function RoomHeader({ state, code }) {
 }
 
 // -- lobby ---------------------------------------------------------------------------------------------
-function Lobby({ state, code, refresh, leave, options }) {
+function Lobby({ state, code, refresh, leave, options, optionsError }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const isHost = state.is_creator;
@@ -309,7 +331,7 @@ function Lobby({ state, code, refresh, leave, options }) {
           already seen won't come back.</p>
       )}
       <Members state={state} />
-      <Settings state={state} code={code} refresh={refresh} options={options} />
+      <Settings state={state} code={code} refresh={refresh} options={options} optionsError={optionsError} />
       <MyIntake state={state} code={code} refresh={refresh} options={options} />
       <div className="panel">
         <p className="muted small">
@@ -355,7 +377,7 @@ function Members({ state }) {
   );
 }
 
-function Settings({ state, code, refresh, options }) {
+function Settings({ state, code, refresh, options, optionsError }) {
   const [error, setError] = useState("");
   const { settings } = state;
   if (!state.is_creator) {
@@ -385,11 +407,15 @@ function Settings({ state, code, refresh, options }) {
       <h3 className="panel-title">Where & when <span className="tag">host</span></h3>
       <p className="label">Borough</p>
       <div className="chip-row" role="radiogroup" aria-label="Borough">
-        {(options?.boroughs || []).map((b) => (
+        {options?.boroughs?.length ? options.boroughs.map((b) => (
           <button key={b} type="button" role="radio" aria-checked={settings.borough === b}
                   className={settings.borough === b ? "pick on" : "pick"}
                   onClick={() => save({ borough: b })}>{b}</button>
-        ))}
+        )) : (
+          <p className={optionsError ? "error" : "hint"} role={optionsError ? "alert" : undefined}>
+            {optionsError ? "Couldn't load borough options. Retrying…" : "Loading borough options…"}
+          </p>
+        )}
       </div>
       <label className="label" htmlFor="date">Date</label>
       <input id="date" type="date" className="input" value={settings.date || ""} min={settings.today}
