@@ -75,14 +75,16 @@ If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQU
 Guests claim a username, review the data-use notice, and the host creates a room and shares its code or
 `/join/<code>` link. Each person enters availability, wheelchair needs, at least one activity category,
 a max price, and an extras choice. Categories from the group are combined, the lowest budget applies, and
-selected extras filter the candidate pool. Everyone sees the same card for up to 30 seconds and votes
-Yes/No once. A card wins as soon as 75% of the group (2/2, 3/3, 3/4, 4/5) say Yes, and skips as soon as
-that's impossible.
+selected extras filter the candidate pool. Everyone votes Yes/No on each card in the same deck at their
+own pace; each person can move on immediately after voting. The group finishes the full deck before a match is chosen. A
+match uses the host's required Yes count, which defaults to 75% rounded up and capped below the full
+group (1/2, 2/3, 3/4, 4/5). The host can adjust it in the lobby; if no card reaches that count, the host
+can continue to another deck.
 Each round is 8 cards, up to 5 rounds; then the host can keep going or revise the borough and times.
 
-- `rooms/service.py`: rooms, consent acknowledgments, intake versions, rounds, votes, and the 75% rule are
-  stored in Postgres. `app_events` records important room, preference, vote, and result events. There's no
-  background worker: every poll closes an expired card.
+- `rooms/service.py`: rooms, consent acknowledgments, intake versions, rounds, votes, and the configurable
+  Yes count are stored in Postgres. `app_events` records important room, preference, vote, and result events.
+  There's no background worker: votes and polls advance a card once everyone has voted.
 - `rooms/catalog.py`: filters by borough, group category choices, lowest member budget, selected extras,
   shared-window opening hours, and confirmed wheelchair access when anyone needs it.
 - `rooms/model_client.py`: Flask calls the recommender service (`SideQuest-ML/backend/recommender_api`)

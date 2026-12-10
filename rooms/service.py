@@ -2,14 +2,15 @@
 
 State machine (one row per room, locked with SELECT ... FOR UPDATE for every change):
 
-  lobby ──Start──▶ voting ──card reaches 75% Yes──▶ matched
+  lobby ──Start──▶ voting ──full deck contains approved card──▶ matched
     ▲                 │
     │                 └─5 rounds with no match / out of places──▶ no_match ──keep going──▶ voting
     └──────────────────────────────────── revise ◀──────────────────────────┘
 
-Voting is in sync: everyone sees the same card. A card closes as soon as it is decided (enough Yes =
-match; too many No to reach the threshold = next card) or when its 30 s timer runs out. There is no
-background worker: every poll and vote "ticks" the room, closing an expired card before answering.
+Everyone votes through the same deck at their own pace, so one person's vote never makes them wait on
+another person before seeing the next card. Card results resolve once the full cohort has voted on that
+card. Agreement is checked after every member finishes the deck. There is no background worker: votes and
+polls resolve completed cards and finish the deck.
 
 Each round's deck comes from the recommender service. A round is first saved as `pending` with its exact
 eligible pool, then the service is called outside the lock; a retry re-sends the same round id and pool,
@@ -234,19 +235,32 @@ class RoomService:
             self._creator_only(room, username)
             if room["status"] != "lobby":
                 raise ApiError(409, "Settings can only change in the lobby.")
-            borough = body.get("borough")
-            if borough not in self.boroughs:
+            borough = body.get("borough", room["borough"])
+            if borough is not None and borough not in self.boroughs:
                 raise ApiError(400, "Pick a borough.")
-            d = self._parse_date(body.get("date"))
+            d = self._parse_date(body["date"]) if "date" in body else room["outing_date"]
+            required_yes = room["required_yes"]
+            if "required_yes" in body:
+                raw_required_yes = body["required_yes"]
+                if isinstance(raw_required_yes, bool) or not isinstance(raw_required_yes, int):
+                    raise ApiError(400, "Choose a whole number of Yes votes.")
+                members = self._members(c, room["id"])
+                voter_count = (len(room["cohort"] or []) if room["started"] else
+                               sum(m["left_at"] is None for m in members))
+                if not 1 <= raw_required_yes < voter_count:
+                    raise ApiError(400, "The required Yes count must be less than the number of people voting.")
+                required_yes = raw_required_yes
             changed = borough != room["borough"] or d != room["outing_date"]
-            c.execute(text("UPDATE app_rooms SET borough=:b, outing_date=:d WHERE id=:r"),
-                      {"b": borough, "d": d, "r": room["id"]})
+            quorum_changed = required_yes != room["required_yes"]
+            c.execute(text("UPDATE app_rooms SET borough=:b, outing_date=:d, required_yes=:k WHERE id=:r"),
+                      {"b": borough, "d": d, "k": required_yes, "r": room["id"]})
             if changed:   # everyone re-confirms against the new borough/date
                 c.execute(text("UPDATE app_room_members SET ready=FALSE WHERE room_id=:r"), {"r": room["id"]})
             self._touch(c, room["id"])
-            if changed:
+            if changed or quorum_changed:
                 self._event(c, room["id"], username, "room_settings_updated",
-                            {"borough": borough, "date": d.isoformat()})
+                            {"borough": borough, "date": d.isoformat() if d else None,
+                             "required_yes": required_yes})
         return {"ok": True}
 
     def _parse_date(self, raw) -> date:
@@ -337,6 +351,10 @@ class RoomService:
                 cohort = [m["username"] for m in members]
                 windows = [m["windows"] for m in members]
                 wheelchair = any(m["needs_wheelchair"] for m in members)
+            default_yes = rules.default_required_yes(len(cohort))
+            configured_yes = room["required_yes"]
+            required_yes = (configured_yes if configured_yes is not None and
+                            1 <= configured_yes < len(cohort) else default_yes)
             start_dt, end_dt = self._common_window(room["outing_date"], windows)
             group_categories, group_price, group_toggles = self._group_preferences(members, cohort)
             eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
@@ -349,7 +367,7 @@ class RoomService:
             c.execute(text("UPDATE app_rooms SET status='voting', started=TRUE, cohort=CAST(:co AS JSONB), "
                            "required_yes=:k, rounds_left=:rl, start_time=:st, window_end=:we, needs_wheelchair=:wc, "
                            "no_match_reason=NULL, model_error=NULL WHERE id=:r"),
-                      {"co": _j(cohort), "k": rules.required_yes(len(cohort)), "rl": rules.MAX_ROUNDS,
+                      {"co": _j(cohort), "k": required_yes, "rl": rules.MAX_ROUNDS,
                        "st": start_dt, "we": end_dt, "wc": wheelchair, "r": room["id"]})
             self._event(c, room["id"], username, "started",
                         {"cohort": cohort, "start_time": start_dt.isoformat(), "window_end": end_dt.isoformat(),
@@ -503,10 +521,9 @@ class RoomService:
                 self._no_match(c, room, "out_of_places")
                 return
             c.execute(text("UPDATE app_rounds SET status='open', deck=CAST(:d AS JSONB), mode=:m, ranker_version=:rv, "
-                           "feature_schema_version=:fs, current_position=0, card_deadline=:dl WHERE id=:id"),
+                           "feature_schema_version=:fs, current_position=0, card_deadline=NULL WHERE id=:id"),
                       {"d": _j(deck), "m": resp.get("mode"), "rv": resp.get("ranker_version"),
-                       "fs": resp.get("feature_schema_version"), "id": row["round_id"],
-                       "dl": self.now() + timedelta(seconds=rules.CARD_SECONDS)})
+                       "fs": resp.get("feature_schema_version"), "id": row["round_id"]})
             c.execute(text("UPDATE app_rooms SET model_error=NULL WHERE id=:r"), {"r": room["id"]})
             self._event(c, room["id"], None, "deck_shown",
                         {"round_id": row["round_id"], "deck": deck, "mode": resp.get("mode"),
@@ -518,40 +535,60 @@ class RoomService:
                          {"r": room_id}).mappings().first()
 
     def _tick(self, c, room) -> None:
-        """Close the current card if it is decided or its timer ran out, then open the next card/round."""
+        """Resolve each card after all votes arrive; finish only after the full cohort deck is done."""
         if room["status"] != "voting":
             return
         rnd = self._current_round(c, room["id"])
         if not rnd or rnd["status"] != "open":
             return
-        pos = rnd["current_position"]
-        votes = c.execute(text("SELECT vote FROM app_votes WHERE round_id=:id AND position=:p"),
-                          {"id": rnd["id"], "p": pos}).scalars().all()
-        yes, no = sum(votes), len(votes) - sum(votes)
-        expired = self.now() >= rnd["card_deadline"]
-        outcome = rules.decide_card(yes, no, len(rnd["cohort"]), rnd["required_yes"], expired)
-        if outcome is None:
+        deck = rnd["deck"] or []
+        for pos, activity in enumerate(deck):
+            exists = c.execute(text("SELECT 1 FROM app_card_results WHERE round_id=:id AND position=:p"),
+                               {"id": rnd["id"], "p": pos}).first()
+            if exists:
+                continue
+            votes = c.execute(text("SELECT vote FROM app_votes WHERE round_id=:id AND position=:p"),
+                              {"id": rnd["id"], "p": pos}).scalars().all()
+            if len(votes) < len(rnd["cohort"]):
+                continue
+            yes, no = sum(votes), len(votes) - sum(votes)
+            outcome = rules.decide_card(yes, no, len(rnd["cohort"]), rnd["required_yes"])
+            if outcome is None:
+                continue
+            c.execute(text("INSERT INTO app_card_results (round_id, position, activity_id, outcome, yes_count, no_count) "
+                           "VALUES (:id, :p, :a, :o, :y, :n) ON CONFLICT DO NOTHING"),
+                      {"id": rnd["id"], "p": pos, "a": activity, "o": outcome, "y": yes, "n": no})
+            self._event(c, room["id"], None, "card_resolved", {
+                "round_id": rnd["id"], "position": pos, "activity_id": activity,
+                "outcome": outcome, "yes_count": yes, "no_count": no,
+            })
+
+        resolved = c.execute(text("SELECT position FROM app_card_results WHERE round_id=:id ORDER BY position"),
+                             {"id": rnd["id"]}).scalars().all()
+        resolved_positions = set(resolved)
+        unresolved = next((pos for pos in range(len(deck)) if pos not in resolved_positions), len(deck))
+        c.execute(text("UPDATE app_rounds SET current_position=:p WHERE id=:id"),
+                  {"p": unresolved, "id": rnd["id"]})
+        if unresolved < len(deck):
             return
-        activity = rnd["deck"][pos]
-        c.execute(text("INSERT INTO app_card_results (round_id, position, activity_id, outcome, yes_count, no_count) "
-                       "VALUES (:id, :p, :a, :o, :y, :n) ON CONFLICT DO NOTHING"),
-                  {"id": rnd["id"], "p": pos, "a": activity, "o": outcome, "y": yes, "n": no})
-        self._event(c, room["id"], None, "card_resolved", {
-            "round_id": rnd["id"], "position": pos, "activity_id": activity,
-            "outcome": outcome, "yes_count": yes, "no_count": no,
-        })
-        if outcome == "match":
+
+        approved = c.execute(text(
+            "SELECT activity_id, yes_count, position FROM app_card_results "
+            "WHERE round_id=:id AND outcome='approved' ORDER BY yes_count DESC, position ASC LIMIT 1"),
+            {"id": rnd["id"]}).mappings().first()
+        if approved:
             c.execute(text("INSERT INTO app_matches (room_id, round_id, activity_id, yes_count, required_yes, "
                            "cohort_size) VALUES (:r, :id, :a, :y, :k, :n) ON CONFLICT DO NOTHING"),
-                      {"r": room["id"], "id": rnd["id"], "a": activity, "y": yes, "k": rnd["required_yes"],
+                      {"r": room["id"], "id": rnd["id"], "a": approved["activity_id"],
+                       "y": approved["yes_count"], "k": rnd["required_yes"],
                        "n": len(rnd["cohort"])})
             c.execute(text("UPDATE app_rounds SET status='closed' WHERE id=:id"), {"id": rnd["id"]})
             c.execute(text("UPDATE app_rooms SET status='matched' WHERE id=:r"), {"r": room["id"]})
-            self._event(c, room["id"], None, "match", {"round_id": rnd["id"], "activity_id": activity, "yes": yes})
-            return
-        if pos + 1 < len(rnd["deck"]):
-            c.execute(text("UPDATE app_rounds SET current_position=:p, card_deadline=:dl WHERE id=:id"),
-                      {"p": pos + 1, "dl": self.now() + timedelta(seconds=rules.CARD_SECONDS), "id": rnd["id"]})
+            self._event(c, room["id"], None, "match", {
+                "round_id": rnd["id"], "activity_id": approved["activity_id"],
+                "yes": approved["yes_count"], "required_yes": rnd["required_yes"],
+                "deck_complete": True,
+            })
             return
         c.execute(text("UPDATE app_rounds SET status='closed' WHERE id=:id"), {"id": rnd["id"]})
         fresh = c.execute(text("SELECT * FROM app_rooms WHERE id=:r"), {"r": room["id"]}).mappings().first()
@@ -571,20 +608,25 @@ class RoomService:
             if username not in (room["cohort"] or []):
                 raise ApiError(403, "You joined after voting started, so you can't vote in this round.")
             rnd = self._current_round(c, room["id"])
-            if (not rnd or rnd["status"] != "open" or rnd["id"] != body.get("round_id")
-                    or rnd["current_position"] != body.get("position")):
+            if not rnd or rnd["status"] != "open" or rnd["id"] != body.get("round_id"):
                 raise ApiError(409, "That card has closed. Here's the next one.")
-            activity = rnd["deck"][rnd["current_position"]]
+            voted_positions = set(c.execute(text(
+                "SELECT position FROM app_votes WHERE round_id=:id AND username=:u ORDER BY position"),
+                {"id": rnd["id"], "u": username}).scalars().all())
+            next_position = next((p for p in range(len(rnd["deck"])) if p not in voted_positions), len(rnd["deck"]))
+            if next_position >= len(rnd["deck"]) or next_position != body.get("position"):
+                raise ApiError(409, "You already voted on that card. Loading your next card.")
+            activity = rnd["deck"][next_position]
             inserted = c.execute(text(
                 "INSERT INTO app_votes (round_id, username, position, activity_id, vote) "
                 "VALUES (:id, :u, :p, :a, :v) ON CONFLICT DO NOTHING"),
-                {"id": rnd["id"], "u": username, "p": rnd["current_position"], "a": activity, "v": vote}).rowcount
+                {"id": rnd["id"], "u": username, "p": next_position, "a": activity, "v": vote}).rowcount
             if inserted:   # forward to the model later from the outbox (same transaction as the vote)
                 c.execute(text("INSERT INTO app_feedback_outbox (payload) VALUES (CAST(:p AS JSONB))"),
                           {"p": _j({"room_id": room["id"], "round_id": rnd["id"], "username": username,
                                     "activity_id": activity, "vote": vote})})
                 self._event(c, room["id"], username, "vote_submitted", {
-                    "round_id": rnd["id"], "position": rnd["current_position"],
+                    "round_id": rnd["id"], "position": next_position,
                     "activity_id": activity, "vote": vote,
                 })
             self._tick(c, room)
@@ -660,8 +702,12 @@ class RoomService:
                           "form": me["form"], "ready": me["ready"]} if me else None,
             "threshold": rules.THRESHOLD,
             "cohort_size": len(cohort) or len(active),
-            "required_yes": room["required_yes"] or rules.required_yes(max(len(active), 1)),
-            "max_rounds": rules.MAX_ROUNDS, "deck_size": rules.DECK_SIZE, "card_seconds": rules.CARD_SECONDS,
+            "required_yes": (room["required_yes"] if room["required_yes"] is not None and
+                             1 <= room["required_yes"] < (len(cohort) if room["started"] and cohort else len(active))
+                             else rules.default_required_yes(max(len(cohort) if room["started"] and cohort else len(active), 1))),
+            "default_required_yes": rules.default_required_yes(
+                max(len(cohort) if room["started"] and cohort else len(active), 1)),
+            "max_rounds": rules.MAX_ROUNDS, "deck_size": rules.DECK_SIZE,
             "window": ({"start": room["start_time"].strftime("%-I:%M %p"),
                         "end": room["window_end"].strftime("%-I:%M %p"),
                         "date": room["start_time"].strftime("%a %b %-d")} if room["start_time"] else None),
@@ -675,15 +721,28 @@ class RoomService:
             info = {"id": rnd["id"], "round_no": rnd["round_no"], "round_in_block": rounds_in_block,
                     "status": rnd["status"]}
             if rnd["status"] == "open":
-                pos = rnd["current_position"]
-                votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
-                                  {"id": rnd["id"], "p": pos}).mappings().all()
-                mine = next((v["vote"] for v in votes if v["username"] == username), None)
-                left = max(0.0, (rnd["card_deadline"] - self.now()).total_seconds())
-                info.update({"position": pos, "deck_length": len(rnd["deck"]),
-                             "card": self.catalog.card(rnd["deck"][pos], rnd["start_time"]),
-                             "voted_count": len(votes), "my_vote": mine,
-                             "seconds_left": round(left, 1)})
+                deck_length = len(rnd["deck"] or [])
+                if username in (rnd["cohort"] or []):
+                    voted_positions = set(c.execute(text(
+                        "SELECT position FROM app_votes WHERE round_id=:id AND username=:u ORDER BY position"),
+                        {"id": rnd["id"], "u": username}).scalars().all())
+                    pos = next((p for p in range(deck_length) if p not in voted_positions), deck_length)
+                    if pos == deck_length:
+                        info.update({"status": "complete", "position": deck_length,
+                                     "deck_length": deck_length})
+                    else:
+                        votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
+                                          {"id": rnd["id"], "p": pos}).mappings().all()
+                        info.update({"position": pos, "deck_length": deck_length,
+                                     "card": self.catalog.card(rnd["deck"][pos], rnd["start_time"]),
+                                     "voted_count": len(votes), "my_vote": None})
+                else:
+                    pos = min(rnd["current_position"], max(deck_length - 1, 0))
+                    votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
+                                      {"id": rnd["id"], "p": pos}).mappings().all()
+                    info.update({"position": pos, "deck_length": deck_length,
+                                 "card": self.catalog.card(rnd["deck"][pos], rnd["start_time"]),
+                                 "voted_count": len(votes), "my_vote": None})
             state["round"] = info
         if room["status"] == "matched":
             m = c.execute(text("SELECT * FROM app_matches WHERE room_id=:r"), {"r": room["id"]}).mappings().first()

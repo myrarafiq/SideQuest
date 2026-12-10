@@ -5,6 +5,7 @@ from rooms import rules
 
 def test_required_yes_at_75_percent():
     assert [rules.required_yes(n) for n in (2, 3, 4, 5)] == [2, 3, 3, 4]
+    assert [rules.default_required_yes(n) for n in (1, 2, 3, 4, 5)] == [0, 1, 2, 3, 4]
 
 
 def test_username_normalized_and_validated():
@@ -39,10 +40,8 @@ def test_common_window_is_earliest_overlap_of_at_least_30_minutes():
 
 
 def test_card_decisions():
-    # 4 people, 3 needed
-    assert rules.decide_card(3, 0, 4, 3, expired=False) == "match"
-    assert rules.decide_card(1, 2, 4, 3, expired=False) == "no_chance"    # can't reach 3 any more
-    assert rules.decide_card(2, 1, 4, 3, expired=False) is None           # last vote could still make it
-    assert rules.decide_card(2, 1, 4, 3, expired=True) == "timeout"       # missing vote is not a No
-    assert rules.decide_card(0, 0, 2, 2, expired=False) is None
-    assert rules.decide_card(1, 1, 2, 2, expired=False) == "no_chance"
+    # Results are resolved only after the whole group votes on a card.
+    assert rules.decide_card(3, 0, 4, 3) is None
+    assert rules.decide_card(3, 1, 4, 3) == "approved"
+    assert rules.decide_card(1, 3, 4, 3) == "not_approved"
+    assert rules.decide_card(0, 0, 2, 1) is None

@@ -158,9 +158,6 @@ input[type="time"], input[type="date"] { color-scheme: light; }
 /* voting */
 .voting { display: flex; flex-direction: column; gap: 0.8rem; }
 .vote-top { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.85rem; font-weight: 600; }
-.timer { height: 6px; background: var(--line); border-radius: 999px; overflow: hidden; }
-.timer-fill { height: 100%; background: var(--text); transition: width 0.2s linear; }
-.timer-fill.urgent { background: var(--danger); animation: pulse 0.8s ease-in-out infinite; }
 .card-stage { position: relative; }
 .swipe { position: relative; touch-action: pan-y; user-select: none; cursor: grab; transition: transform 0.15s ease;
   animation: deal 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2); }

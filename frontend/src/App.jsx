@@ -25,10 +25,10 @@ function ErrorText({ children }) {
   return children ? <p className="error" role="alert">{children}</p> : null;
 }
 
-function DataUseDisclosure({ accepted, onChange }) {
+function DataUseDisclosure({ accepted, onChange, showHeading = true }) {
   return (
     <div className="data-use-notice">
-      <p><strong>How SideQuest uses your data</strong></p>
+      {showHeading && <p><strong>How SideQuest uses your data</strong></p>}
       <p>We store your room activity, availability, access needs, selected interests and budget, the places
         shown to you, and your Yes/No votes in the app database under your username. Your interests and
         budget filter the group’s suggestions. Your votes update your individual recommendation profile
@@ -202,7 +202,7 @@ function DataUseConsent({ onAccepted, onSignOut }) {
         <h1 className="h1-small">How your SideQuest data is used</h1>
       </div>
       <form className="panel" onSubmit={submit}>
-        <DataUseDisclosure accepted={accepted} onChange={setAccepted} />
+        <DataUseDisclosure accepted={accepted} onChange={setAccepted} showHeading={false} />
         <ErrorText>{error}</ErrorText>
         <button className="btn btn-primary btn-block" disabled={busy || !accepted}>
           {busy ? "Saving…" : "Agree and continue"}
@@ -367,7 +367,21 @@ function RoomHeader({ state, code }) {
 function Lobby({ state, code, refresh, leave, options, optionsError }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [quorumBusy, setQuorumBusy] = useState(false);
   const isHost = state.is_creator;
+
+  async function updateRequiredYes(value) {
+    setQuorumBusy(true);
+    setError("");
+    try {
+      await api("PUT", `/api/rooms/${code}/settings`, { required_yes: Number(value) });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setQuorumBusy(false);
+    }
+  }
 
   async function start() {
     setBusy(true);
@@ -394,9 +408,23 @@ function Lobby({ state, code, refresh, leave, options, optionsError }) {
       <MyIntake state={state} code={code} refresh={refresh} options={options} />
       <div className="panel">
         <p className="muted small">
-          {state.cohort_size} {state.cohort_size === 1 ? "person" : "people"} · a place wins when{" "}
-          <strong>{state.required_yes} of {state.cohort_size}</strong> say yes (75%).
+          {state.cohort_size} {state.cohort_size === 1 ? "person" : "people"} ·{" "}
+          {state.cohort_size > 1 ? <>a place wins when <strong>{state.required_yes} of {state.cohort_size}</strong> say yes.</> :
+            "invite at least one more person to set the Yes count."}
         </p>
+        {isHost && state.cohort_size > 1 && (
+          <>
+            <label className="label" htmlFor="required-yes">How many Yes votes should a place need?</label>
+            <select id="required-yes" className="input" value={state.required_yes}
+                    disabled={quorumBusy}
+                    onChange={(e) => updateRequiredYes(e.target.value)}>
+              {Array.from({ length: state.cohort_size - 1 }, (_, i) => i + 1).map((count) => (
+                <option key={count} value={count}>{count} {count === 1 ? "person" : "people"}</option>
+              ))}
+            </select>
+            <p className="hint">Preselected: {state.default_required_yes} of {state.cohort_size} (75%, capped below the full group). The host can change this.</p>
+          </>
+        )}
         {isHost ? (
           <>
             {state.start_blockers?.length > 0 && (
@@ -618,27 +646,9 @@ function MyIntake({ state, code, refresh, options }) {
 }
 
 // -- voting --------------------------------------------------------------------------------------------
-function useCountdown(seconds, key) {
-  const [left, setLeft] = useState(seconds ?? 0);
-  const base = useRef({ at: Date.now(), seconds: seconds ?? 0 });
-  useEffect(() => {
-    base.current = { at: Date.now(), seconds: seconds ?? 0 };
-    setLeft(seconds ?? 0);
-  }, [seconds, key]);
-  useEffect(() => {
-    const id = setInterval(() => {
-      const elapsed = (Date.now() - base.current.at) / 1000;
-      setLeft(Math.max(0, base.current.seconds - elapsed));
-    }, 200);
-    return () => clearInterval(id);
-  }, []);
-  return left;
-}
-
 function Voting({ state, code, refresh, leave }) {
   const round = state.round || {};
   const cardKey = `${round.id}:${round.position}`;
-  const left = useCountdown(round.seconds_left, cardKey);
   const [myVote, setMyVote] = useState(null);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(0);
@@ -646,7 +656,6 @@ function Voting({ state, code, refresh, leave }) {
   const sent = useRef("");
 
   useEffect(() => { setMyVote(round.my_vote ?? null); setError(""); setDrag(0); }, [cardKey, round.my_vote]);
-  useEffect(() => { if (round.status === "open" && left <= 0) refresh(); }, [left <= 0]); // eslint-disable-line
 
   const canVote = state.me.in_cohort && round.status === "open" && myVote === null;
 
@@ -659,11 +668,11 @@ function Voting({ state, code, refresh, leave }) {
     } catch (e) {
       if (e.status !== 409) {
         setError(e.message);
-        setMyVote(null);
-        sent.current = "";
       }
+      setMyVote(null);
+      sent.current = "";
     }
-    refresh();
+    await refresh();
   }, [canVote, cardKey, code, round.id, round.position, refresh]);
 
   useEffect(() => {
@@ -676,6 +685,18 @@ function Voting({ state, code, refresh, leave }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [cast]);
 
+  if (round.status === "complete") {
+    return (
+      <section className="stack center">
+        <p className="kicker">Round {round.round_in_block} of {state.max_rounds}</p>
+        <h2>You’ve voted on every card</h2>
+        <p className="muted">Waiting for the rest of the group to finish this deck.</p>
+        <p className="vote-status">{round.deck_length} of {round.deck_length} cards complete</p>
+        <button className="link center" onClick={leave}>Leave room</button>
+      </section>
+    );
+  }
+
   if (round.status !== "open") {
     return (
       <section className="stack center">
@@ -687,7 +708,6 @@ function Voting({ state, code, refresh, leave }) {
     );
   }
 
-  const pct = Math.max(0, Math.min(1, left / state.card_seconds));
   const onDown = (e) => {
     if (!canVote || e.button > 0) return;
     dragStart.current = e.clientX;
@@ -708,9 +728,6 @@ function Voting({ state, code, refresh, leave }) {
         <span>Round {round.round_in_block} of {state.max_rounds}</span>
         <span>Card {round.position + 1} of {round.deck_length}</span>
       </div>
-      <div className="timer" aria-label={`${Math.ceil(left)} seconds left`}>
-        <div className={left < 8 ? "timer-fill urgent" : "timer-fill"} style={{ width: `${pct * 100}%` }} />
-      </div>
       <div className="card-stage">
         <div className={`swipe ${drag > 60 ? "lean-yes" : drag < -60 ? "lean-no" : ""} ${myVote === true ? "voted-yes" : myVote === false ? "voted-no" : ""}`}
              style={{ transform: `translateX(${drag}px) rotate(${drag / 22}deg)` }}
@@ -722,21 +739,20 @@ function Voting({ state, code, refresh, leave }) {
         </div>
       </div>
       <p className="vote-status">
-        <strong>{round.voted_count} of {state.cohort_size}</strong> voted · {state.required_yes} yes needed ·{" "}
-        {Math.ceil(left)}s
+        <strong>{round.voted_count} of {state.cohort_size}</strong> voted · {state.required_yes} yes needed
       </p>
       <ErrorText>{error}</ErrorText>
       {!state.me.in_cohort ? (
         <p className="banner banner-info">You joined after voting started, so you're watching this round.</p>
       ) : myVote !== null ? (
-        <p className="waiting">You said <strong>{myVote ? "yes" : "no"}</strong>. Waiting for the others…</p>
+        <p className="waiting">Vote saved. Loading your next card…</p>
       ) : (
         <div className="vote-buttons">
           <button className="vote-btn no" onClick={() => cast(false)} aria-label="No">✕<span>Nope</span></button>
           <button className="vote-btn yes" onClick={() => cast(true)} aria-label="Yes">♥<span>Yes</span></button>
         </div>
       )}
-      <p className="hint center">Swipe, tap, or use ← / → keys. Your vote is private and final.</p>
+      <p className="hint center">Swipe, tap, or use ← / → keys.</p>
       <button className="link center" onClick={leave}>Leave room</button>
     </section>
   );

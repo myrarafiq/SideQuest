@@ -65,8 +65,10 @@ aspects, standardized and L2-normalized by the same full-catalog transform.
    intake; do not invent an overlap. Build the eligible activity pool using
    the shared borough, common time, and accessibility requirements.
 7. **Vote Yes/No.** Participants vote on the same versioned activity deck.
-   Individual votes remain hidden; show aggregate progress only. Pending votes
-   are not Yes votes. Once a card reaches the room threshold, finalize it.
+   Individual votes remain hidden; show aggregate progress only. Participants
+   move through the deck independently after each vote. Pending votes are not
+   Yes votes. Resolve each card after every cohort member votes on it, then
+   choose the highest-Yes card only after the full deck is complete.
 8. **Finish or recover.** Show the winning activity and its approval count,
    then close the room. If no card reaches the threshold in the configured
    maximum rounds, show “No match yet” and offer a new round or constraint
@@ -81,24 +83,19 @@ not a claim that five rounds is product-optimal.
 
 ### Agreement threshold
 
-Store `agreement_threshold` as a fraction; default `0.75`. Convert it to a
-required Yes count using:
-
-\[
-k=\lceil \text{agreement\_threshold}\times N_{\text{locked cohort}}\rceil.
-\]
-
-For a 75% default, group sizes 2, 3, 4, and 5 require 2, 3, 3, and 4 Yes
-votes respectively. Thus 75% still means unanimity for groups of two and
-three. Show the exact count in the UI (for example, “3 of 4 needed”). The
-cohort and threshold are locked when a round starts; late joins join the next
-room/round rather than changing the current denominator.
+The host chooses the number of Yes votes needed while the room is in the lobby.
+The default is 75%, rounded up, and capped at one fewer than the voting group so
+one person can disagree. Group sizes 2, 3, 4, and 5 therefore default to 1, 2,
+3, and 4 Yes votes. The choice must be at least one and strictly less than the
+number of people in the voting group. Show the exact count in the UI (for
+example, “3 of 4 needed”). The selected count is locked when voting starts;
+late joins do not change the current denominator.
 
 For each activity, store one Yes/No vote per participant and round. Do not
-count a missing vote as No or Yes. A match is created atomically when the Yes
-count reaches `k`. If concurrent votes make more than one activity eligible,
-use a deterministic tie-break (highest Yes count, then recommendation order,
-then stable activity ID). Prevent retries from duplicating votes or matches.
+count a missing vote as No or Yes. A card closes only after every cohort
+member votes. After all cards in a deck close, create a match atomically if
+one or more cards reached `k`; choose the highest Yes count, then the earliest
+recommendation position. Prevent retries from duplicating votes or matches.
 
 ### Hard constraints
 

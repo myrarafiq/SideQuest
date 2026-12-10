@@ -15,7 +15,6 @@ THRESHOLD = 0.75
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
 DECK_SIZE = 8
 MAX_ROUNDS = 5                  # per block; "keep going" adds another block
-CARD_SECONDS = 30
 MIN_OVERLAP_MINUTES = 30        # the common window must be at least this long
 OPEN_MINUTES = 30               # a place must be open at the start and not close within this many minutes
 MAX_WINDOWS = 4
@@ -44,6 +43,13 @@ def required_yes(group_size: int, threshold: float = THRESHOLD) -> int:
     if group_size < 1:
         raise ValueError("group_size must be positive")
     return min(group_size, math.ceil(threshold * group_size - 1e-12))
+
+
+def default_required_yes(group_size: int, threshold: float = THRESHOLD) -> int:
+    """Default to 75%, capped below the full room size; solo lobbies need another member."""
+    if group_size < 1:
+        raise ValueError("group_size must be positive")
+    return min(max(0, group_size - 1), required_yes(group_size, threshold))
 
 
 # -- time windows --------------------------------------------------------------------------------
@@ -107,18 +113,8 @@ def common_window(member_windows: list[list[dict]], not_before: int = 0,
 
 
 # -- cards ---------------------------------------------------------------------------------------
-def decide_card(yes: int, no: int, cohort_size: int, needed: int, expired: bool) -> str | None:
-    """How the current card closes, or None if it stays open.
-
-    match      - enough Yes votes (ends the room)
-    no_chance  - even if everyone left votes Yes, the threshold can't be reached (includes 'all voted')
-    timeout    - the 30 s timer ran out; missing votes are 'no vote', never No
-    """
-    if yes >= needed:
-        return "match"
-    undecided = cohort_size - yes - no
-    if yes + undecided < needed:
-        return "no_chance"
-    if expired:
-        return "timeout"
-    return None
+def decide_card(yes: int, no: int, cohort_size: int, needed: int) -> str | None:
+    """Return an approval result only after the entire cohort has voted."""
+    if yes + no < cohort_size:
+        return None
+    return "approved" if yes >= needed else "not_approved"

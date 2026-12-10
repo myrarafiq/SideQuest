@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS app_rounds (
     ranker_version   TEXT,
     feature_schema_version TEXT,
     current_position INTEGER NOT NULL DEFAULT 0,
-    card_deadline    TIMESTAMPTZ,
+    card_deadline    TIMESTAMPTZ,                -- legacy nullable field; deck votes no longer time out
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (room_id, round_no)
 );
@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS app_card_results (
     round_id     TEXT NOT NULL REFERENCES app_rounds(id),
     position     INTEGER NOT NULL,
     activity_id  TEXT NOT NULL,
-    outcome      TEXT NOT NULL,                     -- match | no_chance | all_voted | timeout
+    outcome      TEXT NOT NULL,                     -- approved | not_approved after a full cohort vote
     yes_count    INTEGER NOT NULL,
     no_count     INTEGER NOT NULL,
     closed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),

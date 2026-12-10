@@ -95,16 +95,36 @@ def ready_room(svc, names, windows=None):
     return us, code
 
 
-def vote_all(svc, code, us, votes):
-    st = svc.state(us[0], code)
-    rnd = st["round"]
-    for u, v in zip(us, votes):
-        if v is None:
-            continue
-        try:
-            svc.vote(u, code, {"round_id": rnd["id"], "position": rnd["position"], "vote": v})
-        except ApiError as e:
-            assert e.status == 409          # card already decided by earlier votes
+def vote_one(svc, code, user, vote):
+    rnd = svc.state(user, code)["round"]
+    assert rnd["status"] == "open"
+    svc.vote(user, code, {"round_id": rnd["id"], "position": rnd["position"], "vote": vote})
+    return svc.state(user, code)
+
+
+def vote_card(svc, code, us, votes):
+    positions = [svc.state(user, code)["round"]["position"] for user in us]
+    assert len(set(positions)) == 1
+    for user, vote, position in zip(us, votes, positions):
+        svc.vote(user, code, {"round_id": svc.state(user, code)["round"]["id"],
+                              "position": position, "vote": vote})
+    return svc.state(us[0], code)
+
+
+def vote_deck(svc, code, us, first_card=None):
+    while svc.state(us[0], code)["status"] == "voting":
+        rnd = svc.state(us[0], code)["round"]
+        if rnd["status"] != "open":
+            break
+        deck_length = rnd["deck_length"]
+        start_position = rnd["position"]
+        for position in range(start_position, deck_length):
+            current = svc.state(us[0], code)
+            if current["status"] != "voting" or current["round"]["id"] != rnd["id"]:
+                return current
+            votes = first_card if position == 0 and first_card is not None else [False] * len(us)
+            vote_card(svc, code, us, votes)
+        return svc.state(us[0], code)
     return svc.state(us[0], code)
 
 
@@ -117,34 +137,60 @@ def test_username_held_two_hours(svc):
     assert svc.claim("ALI", data_use_consent=True)["username"] == "ali"
 
 
-def test_match_ends_room_as_soon_as_threshold_reached(svc):
+def test_match_waits_until_full_deck_and_picks_approved_card(svc):
     us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])
     svc.start(us[0], code)
     st = svc.state(us[1], code)
     assert st["status"] == "voting" and st["required_yes"] == 3 and st["round"]["position"] == 0
-    st = vote_all(svc, code, us, [True, True, True, None])   # 3 of 4: match without waiting for dee
+    st = vote_card(svc, code, us, [True, True, True, False])
+    assert st["status"] == "voting" and st["round"]["position"] == 1
+    with svc.db.begin() as c:
+        result = c.execute(text("SELECT outcome, yes_count, no_count FROM app_card_results")).one()
+    assert tuple(result) == ("approved", 3, 1)
+    for position in range(1, st["round"]["deck_length"]):
+        st = vote_card(svc, code, us, [False] * len(us))
     assert st["status"] == "matched"
     assert st["match"]["yes_count"] == 3 and st["match"]["card"]["id"] == "place-000"
-    assert len(svc.model.feedback_calls) == 3
+    assert len(svc.model.feedback_calls) == len(us) * rules.DECK_SIZE
 
 
-def test_card_skips_once_threshold_impossible(svc):
-    us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])
+def test_each_person_moves_on_independently_and_votes_all_cards(svc):
+    us, code = ready_room(svc, ["ana", "ben"])
     svc.start(us[0], code)
-    st = vote_all(svc, code, us, [False, False, None, None])   # 2 No of 4: can't reach 3
-    assert st["round"]["position"] == 1 and st["round"]["voted_count"] == 0
+    first = svc.state(us[0], code)["round"]
+    vote_one(svc, code, us[0], True)
+    assert svc.state(us[0], code)["round"]["position"] == 1
+    assert svc.state(us[1], code)["round"]["position"] == 0
+    vote_one(svc, code, us[0], False)
+    assert svc.state(us[0], code)["round"]["position"] == 2
+    # The second person is still on card zero, and their vote resolves only that card.
+    vote_one(svc, code, us[1], False)
+    assert svc.state(us[1], code)["round"]["position"] == 1
+    with svc.db.begin() as c:
+        results = c.execute(text("SELECT position, outcome, yes_count, no_count FROM app_card_results "
+                                 "WHERE round_id=:r ORDER BY position"), {"r": first["id"]}).all()
+    assert [tuple(row) for row in results] == [(0, "approved", 1, 1)]
 
 
-def test_timeout_moves_on_without_counting_missing_votes_as_no(svc):
+def test_cards_resolve_after_all_people_vote_without_timeout(svc):
     us, code = ready_room(svc, ["ana", "ben", "cai"])
     svc.start(us[0], code)
-    vote_all(svc, code, us, [True, True, None])
     svc.clock_obj.t += timedelta(seconds=31)
     st = svc.state(us[0], code)
+    assert st["round"]["position"] == 0 and st["round"]["voted_count"] == 0
+    vote_one(svc, code, us[0], True)
+    vote_one(svc, code, us[1], False)
+    st = svc.state(us[0], code)
     assert st["round"]["position"] == 1
+    st = svc.state(us[2], code)
+    assert st["round"]["position"] == 0 and st["round"]["voted_count"] == 2
+    with svc.db.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM app_card_results")).scalar() == 0
+    vote_one(svc, code, us[2], False)
+    assert svc.state(us[0], code)["round"]["position"] == 1
     with svc.db.begin() as c:
         row = c.execute(text("SELECT outcome, yes_count, no_count FROM app_card_results")).one()
-    assert tuple(row) == ("timeout", 2, 0)
+    assert tuple(row) == ("not_approved", 1, 2)
 
 
 def test_vote_is_final_and_stale_card_rejected(svc):
@@ -153,18 +199,19 @@ def test_vote_is_final_and_stale_card_rejected(svc):
     rnd = svc.state(us[0], code)["round"]
     body = {"round_id": rnd["id"], "position": 0, "vote": True}
     assert svc.vote(us[0], code, body)["recorded"] is True
-    assert svc.vote(us[0], code, {**body, "vote": False})["recorded"] is False   # no change of mind
-    svc.clock_obj.t += timedelta(seconds=31)
     with pytest.raises(ApiError) as e:
-        svc.vote(us[1], code, body)
+        svc.vote(us[0], code, {**body, "vote": False})
     assert e.value.status == 409
+    # Another member can still vote on that shared card while the first member moves on.
+    assert svc.vote(us[1], code, body)["recorded"] is True
+    assert svc.state(us[0], code)["round"]["position"] == 1
 
 
 def test_five_rounds_then_keep_going_or_revise(svc):
     us, code = ready_room(svc, ["ana", "ben"])
     svc.start(us[0], code)
-    for _ in range(rules.MAX_ROUNDS * rules.DECK_SIZE):
-        vote_all(svc, code, us, [False, None])
+    while svc.state(us[0], code)["status"] == "voting":
+        vote_deck(svc, code, us)
     st = svc.state(us[0], code)
     assert st["status"] == "no_match" and st["no_match"]["reason"] == "rounds"
     with pytest.raises(ApiError):
@@ -178,8 +225,8 @@ def test_out_of_places_offers_only_revise(svc):
     svc.catalog.pool = IDS[:10]
     us, code = ready_room(svc, ["ana", "ben"])
     svc.start(us[0], code)
-    for _ in range(10):
-        vote_all(svc, code, us, [False, None])
+    while svc.state(us[0], code)["status"] == "voting":
+        vote_deck(svc, code, us)
     st = svc.state(us[0], code)
     assert st["status"] == "no_match" and st["no_match"]["can_keep_going"] is False
     with pytest.raises(ApiError):
@@ -236,7 +283,7 @@ def test_feedback_survives_model_outage(svc):
     us, code = ready_room(svc, ["ana", "ben", "cai"])
     svc.start(us[0], code)
     svc.model.down = True
-    vote_all(svc, code, us, [True, None, None])
+    vote_one(svc, code, us[0], True)
     assert svc.model.feedback_calls == []
     svc.model.down = False
     assert svc.flush_outbox(force=True) == 1
@@ -246,7 +293,19 @@ def test_feedback_survives_model_outage(svc):
 def test_state_never_leaks_other_votes(svc):
     us, code = ready_room(svc, ["ana", "ben", "cai"])
     svc.start(us[0], code)
-    vote_all(svc, code, us, [True, None, None])
+    vote_one(svc, code, us[0], True)
     st = svc.state(us[1], code)
     assert st["round"]["voted_count"] == 1 and st["round"]["my_vote"] is None
     assert all(set(m) == {"display_name", "is_creator", "is_me", "ready", "in_cohort"} for m in st["members"])
+
+
+def test_host_configures_yes_count_below_room_size(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    assert svc.state(us[0], code)["required_yes"] == 2  # default 75%, capped below unanimity
+    svc.update_settings(us[0], code, {"required_yes": 1})
+    assert svc.state(us[0], code)["required_yes"] == 1
+    with pytest.raises(ApiError) as e:
+        svc.update_settings(us[0], code, {"required_yes": 3})
+    assert e.value.status == 400
+    svc.start(us[0], code)
+    assert svc.state(us[0], code)["required_yes"] == 1
