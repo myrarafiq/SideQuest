@@ -41,7 +41,11 @@ def test_common_window_is_earliest_overlap_of_at_least_30_minutes():
 
 def test_card_decisions():
     # Results are resolved only after the whole group votes on a card.
-    assert rules.decide_card(3, 0, 4, 3) is None
-    assert rules.decide_card(3, 1, 4, 3) == "approved"
-    assert rules.decide_card(1, 3, 4, 3) == "not_approved"
+    # decide_card(yes, no, still_to_vote, needed, finished_early)
+    assert rules.decide_card(3, 0, 1, 3) is None                 # someone still in the room hasn't voted
+    assert rules.decide_card(3, 1, 0, 3) == "approved"
+    assert rules.decide_card(1, 3, 0, 3) == "not_approved"
     assert rules.decide_card(0, 0, 2, 1) is None
+    assert rules.decide_card(3, 0, 0, 3) == "approved"           # the 4th person left: 3 of 4 still wins
+    assert rules.decide_card(2, 0, 1, 3, finished_early=True) == "not_approved"   # missing vote is not a Yes
+    assert rules.decide_card(3, 0, 1, 3, finished_early=True) == "approved"

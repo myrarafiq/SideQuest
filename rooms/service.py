@@ -12,6 +12,11 @@ another person before seeing the next card. Card results resolve once the full c
 card. Agreement is checked after every member finishes the deck. There is no background worker: votes and
 polls resolve completed cards and finish the deck.
 
+Nobody can hold a room hostage: someone who leaves stops counting as "still to vote" (their votes so far
+still count, and the Yes count needed stays the same). If someone just goes quiet, the host (or anyone still
+voting, if the host has left) can finish the deck once they've finished it themselves; missing votes are then
+no vote. If too few people are left to ever reach the Yes count, the room stops with a clear reason.
+
 Each round's deck comes from the recommender service. A round is first saved as `pending` with its exact
 eligible pool, then the service is called outside the lock; a retry re-sends the same round id and pool,
 which the service answers with the same deck.
@@ -227,6 +232,8 @@ class RoomService:
                       {"r": room["id"], "u": username, "n": self.now()})
             self._touch(c, room["id"])
             self._event(c, room["id"], username, "left", {"status": room["status"]})
+            if room["status"] == "voting":   # cards that were only waiting on this person can settle now
+                self._tick(c, room)
         return {"ok": True}
 
     def update_settings(self, username: str, code: str, body: dict) -> dict:
@@ -356,7 +363,9 @@ class RoomService:
             required_yes = (configured_yes if configured_yes is not None and
                             1 <= configured_yes <= len(cohort) else default_yes)
             start_dt, end_dt = self._common_window(room["outing_date"], windows)
-            group_categories, group_price, group_toggles = self._group_preferences(members, cohort)
+            # after a revise the cohort can include people who left; their saved answers still apply (as in _new_round)
+            group_categories, group_price, group_toggles = self._group_preferences(
+                self._members(c, room["id"], include_left=True), cohort)
             eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
                                                   categories=group_categories, max_price=group_price,
                                                   toggles=group_toggles)
@@ -432,6 +441,8 @@ class RoomService:
             if action == "keep_going":
                 if room["no_match_reason"] == "out_of_places":
                     raise ApiError(409, "There are no more places that fit. Revise the borough or times.")
+                if room["no_match_reason"] == "not_enough_people":
+                    raise ApiError(409, "Too few people are left for that Yes count. Lower it to keep going.")
                 c.execute(text("UPDATE app_rooms SET status='voting', rounds_left=:rl, no_match_reason=NULL "
                                "WHERE id=:r"), {"rl": rules.MAX_ROUNDS, "r": room["id"]})
                 room = self._lock_room(c, code)
@@ -542,17 +553,19 @@ class RoomService:
         if not rnd or rnd["status"] != "open":
             return
         deck = rnd["deck"] or []
+        present = self._present_voters(c, room["id"], rnd["cohort"] or [])
+        finished_early = rnd["finished_early_at"] is not None
         for pos, activity in enumerate(deck):
             exists = c.execute(text("SELECT 1 FROM app_card_results WHERE round_id=:id AND position=:p"),
                                {"id": rnd["id"], "p": pos}).first()
             if exists:
                 continue
-            votes = c.execute(text("SELECT vote FROM app_votes WHERE round_id=:id AND position=:p"),
-                              {"id": rnd["id"], "p": pos}).scalars().all()
-            if len(votes) < len(rnd["cohort"]):
-                continue
-            yes, no = sum(votes), len(votes) - sum(votes)
-            outcome = rules.decide_card(yes, no, len(rnd["cohort"]), rnd["required_yes"])
+            rows = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
+                             {"id": rnd["id"], "p": pos}).mappings().all()
+            yes = sum(1 for v in rows if v["vote"])
+            no = len(rows) - yes
+            still_to_vote = len(present - {v["username"] for v in rows})
+            outcome = rules.decide_card(yes, no, still_to_vote, rnd["required_yes"], finished_early)
             if outcome is None:
                 continue
             c.execute(text("INSERT INTO app_card_results (round_id, position, activity_id, outcome, yes_count, no_count) "
@@ -592,7 +605,56 @@ class RoomService:
             return
         c.execute(text("UPDATE app_rounds SET status='closed' WHERE id=:id"), {"id": rnd["id"]})
         fresh = c.execute(text("SELECT * FROM app_rooms WHERE id=:r"), {"r": room["id"]}).mappings().first()
+        if len(present) < (rnd["required_yes"] or 1):   # another deck can't reach the Yes count
+            self._no_match(c, fresh, "not_enough_people")
+            return
         self._new_round(c, fresh)
+
+    def _present_voters(self, c, room_id: str, cohort: list[str]) -> set[str]:
+        """Cohort members who are still in the room (people who left no longer hold cards open)."""
+        if not cohort:
+            return set()
+        here = c.execute(text("SELECT username FROM app_room_members WHERE room_id=:r AND left_at IS NULL"),
+                         {"r": room_id}).scalars().all()
+        return set(cohort) & set(here)
+
+    def _deck_status(self, c, rnd, present: set[str]) -> tuple[int, set[str]]:
+        """(how many present voters haven't finished the deck, the set who have)."""
+        deck_length = len(rnd["deck"] or [])
+        counts = dict(c.execute(text("SELECT username, count(*) FROM app_votes WHERE round_id=:id GROUP BY username"),
+                                {"id": rnd["id"]}).all())
+        done = {u for u in present if counts.get(u, 0) >= deck_length}
+        return len(present - done), done
+
+    def _can_finish_deck(self, room, username: str, present: set[str], done: set[str]) -> bool:
+        """The host can finish once they're done; if the host left, anyone still voting who is done can."""
+        if username not in done:
+            return False
+        return username == room["creator"] or room["creator"] not in present
+
+    def finish_deck(self, username: str, code: str, body: dict) -> dict:
+        """Stop waiting for people who went quiet: settle every card with the votes cast so far."""
+        with self.db.begin() as c:
+            room = self._lock_room(c, code)
+            self._member(c, room, username)
+            self._tick(c, room)
+            room = self._lock_room(c, code)
+            if room["status"] != "voting":
+                return {"ok": True}            # already finished (someone else's tap or the last vote got there)
+            rnd = self._current_round(c, room["id"])
+            if not rnd or rnd["status"] != "open" or rnd["id"] != body.get("round_id"):
+                raise ApiError(409, "That deck has already finished.")
+            present = self._present_voters(c, room["id"], rnd["cohort"] or [])
+            waiting, done = self._deck_status(c, rnd, present)
+            if not self._can_finish_deck(room, username, present, done):
+                raise ApiError(403, "Only the host can finish the deck, after voting on every card.")
+            c.execute(text("UPDATE app_rounds SET finished_early_at=:n WHERE id=:id"),
+                      {"n": self.now(), "id": rnd["id"]})
+            self._event(c, room["id"], username, "deck_finished_early",
+                        {"round_id": rnd["id"], "still_voting": waiting})
+            self._tick(c, room)
+            self._touch(c, room["id"])
+        return {"ok": True}
 
     # -- voting ----------------------------------------------------------------------------------
     def vote(self, username: str, code: str, body: dict) -> dict:
@@ -728,8 +790,12 @@ class RoomService:
                         {"id": rnd["id"], "u": username}).scalars().all())
                     pos = next((p for p in range(deck_length) if p not in voted_positions), deck_length)
                     if pos == deck_length:
+                        present = self._present_voters(c, room["id"], rnd["cohort"] or [])
+                        waiting, done = self._deck_status(c, rnd, present)
                         info.update({"status": "complete", "position": deck_length,
-                                     "deck_length": deck_length})
+                                     "deck_length": deck_length, "waiting_count": waiting,
+                                     "left_count": len(set(rnd["cohort"] or []) - present),
+                                     "can_finish": waiting > 0 and self._can_finish_deck(room, username, present, done)})
                     else:
                         votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
                                           {"id": rnd["id"], "p": pos}).mappings().all()
@@ -751,12 +817,17 @@ class RoomService:
                                   "yes_count": m["yes_count"], "required_yes": m["required_yes"],
                                   "cohort_size": m["cohort_size"]}
         if room["status"] == "no_match":
+            reason = room["no_match_reason"]
+            messages = {
+                "rounds": f"No card reached the vote after {rules.MAX_ROUNDS} rounds.",
+                "out_of_places": "You've seen every place that fits your borough, times and access needs.",
+                "not_enough_people": (f"Too many people left to reach {room['required_yes']} Yes votes. "
+                                      "The host can lower the Yes count to keep going."),
+            }
             state["no_match"] = {
-                "reason": room["no_match_reason"],
-                "can_keep_going": room["no_match_reason"] != "out_of_places",
-                "message": ("No card reached the vote after "
-                            f"{rules.MAX_ROUNDS} rounds." if room["no_match_reason"] == "rounds"
-                            else "You've seen every place that fits your borough, times and access needs.")}
+                "reason": reason,
+                "can_keep_going": reason not in ("out_of_places", "not_enough_people"),
+                "message": messages.get(reason, "No card reached the vote.")}
         return state
 
     # -- helpers ---------------------------------------------------------------------------------

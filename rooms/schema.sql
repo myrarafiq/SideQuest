@@ -121,3 +121,6 @@ CREATE TABLE IF NOT EXISTS app_events (
     data         JSONB,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Set when the host finishes a deck early because someone stopped voting; missing votes then count as no vote.
+ALTER TABLE app_rounds ADD COLUMN IF NOT EXISTS finished_early_at TIMESTAMPTZ;

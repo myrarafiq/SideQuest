@@ -686,15 +686,7 @@ function Voting({ state, code, refresh, leave }) {
   }, [cast]);
 
   if (round.status === "complete") {
-    return (
-      <section className="stack center">
-        <p className="kicker">Round {round.round_in_block} of {state.max_rounds}</p>
-        <h2>You’ve voted on every card</h2>
-        <p className="muted">Waiting for the rest of the group to finish this deck.</p>
-        <p className="vote-status">{round.deck_length} of {round.deck_length} cards complete</p>
-        <button className="link center" onClick={leave}>Leave room</button>
-      </section>
-    );
+    return <DeckDone state={state} code={code} refresh={refresh} leave={leave} />;
   }
 
   if (round.status !== "open") {
@@ -792,6 +784,51 @@ function Matched({ state, leave }) {
   );
 }
 
+// Shown after you've voted on all 8 cards, while others are still going.
+function DeckDone({ state, code, refresh, leave }) {
+  const round = state.round || {};
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const waiting = round.waiting_count ?? 0;
+  async function finish() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("POST", `/api/rooms/${code}/finish-deck`, { round_id: round.id });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="stack center">
+      <p className="kicker">Round {round.round_in_block} of {state.max_rounds}</p>
+      <h2>You’ve voted on every card</h2>
+      <p className="muted">
+        {waiting > 0
+          ? <>Waiting for <strong>{waiting} {waiting === 1 ? "person" : "people"}</strong> to finish this deck.</>
+          : "Working out the result…"}
+      </p>
+      <p className="vote-status">{round.deck_length} of {round.deck_length} cards complete</p>
+      {round.left_count > 0 && (
+        <p className="hint">{round.left_count} {round.left_count === 1 ? "person has" : "people have"} left. Their votes so far still count.</p>
+      )}
+      {round.can_finish && (
+        <div className="stack finish-deck">
+          <button className="btn btn-secondary btn-block" onClick={finish} disabled={busy}>
+            {busy ? "Finishing…" : "Finish with the votes so far"}
+          </button>
+          <p className="hint">Someone gone quiet? Cards they haven't voted on count as no vote from them (never a No).</p>
+          <ErrorText>{error}</ErrorText>
+        </div>
+      )}
+      <button className="link center" onClick={leave}>Leave room</button>
+    </section>
+  );
+}
+
 function NoMatch({ state, code, refresh, leave }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -820,7 +857,8 @@ function NoMatch({ state, code, refresh, leave }) {
             </button>
           )}
           <button className="btn btn-secondary btn-block" onClick={() => go("revise")} disabled={!!busy}>
-            Change borough or times
+            {state.no_match?.reason === "not_enough_people" ? "Back to the lobby to change the Yes count"
+                                                           : "Change borough or times"}
           </button>
           <ErrorText>{error}</ErrorText>
         </div>

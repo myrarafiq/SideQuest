@@ -231,3 +231,5 @@ input[type="time"], input[type="date"] { color-scheme: light; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.finish-deck { width: 100%; margin-top: 0.5rem; }

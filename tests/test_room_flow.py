@@ -312,3 +312,116 @@ def test_host_configures_yes_count_below_room_size(svc):
     assert e.value.status == 400
     svc.start(us[0], code)
     assert svc.state(us[0], code)["required_yes"] == 3
+
+
+# -- nobody can hold a room hostage ------------------------------------------------------------------------
+def finish_my_deck(svc, code, user, vote=False):
+    while True:
+        rnd = svc.state(user, code).get("round") or {}
+        if rnd.get("status") != "open":
+            return rnd
+        svc.vote(user, code, {"round_id": rnd["id"], "position": rnd["position"], "vote": vote})
+
+
+def test_someone_leaving_mid_deck_does_not_freeze_the_room(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])          # 3 of 4 needed
+    svc.start(us[0], code)
+    first = svc.state(us[0], code)["round"]
+    for u in us[:3]:                                                   # three people say Yes to card 1
+        svc.vote(u, code, {"round_id": first["id"], "position": 0, "vote": True})
+    svc.leave(us[3], code)                                             # dee leaves without voting
+    for u in us[:3]:
+        finish_my_deck(svc, code, u)
+    st = svc.state(us[0], code)
+    assert st["status"] == "matched"
+    assert st["match"]["yes_count"] == 3 and st["match"]["cohort_size"] == 4
+
+
+def test_leaving_after_others_finished_settles_the_deck_at_once(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])                 # 3 of 3 needed
+    svc.update_settings(us[0], code, {"required_yes": 2})
+    for u in us:
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
+                                    "ready": True})
+    svc.start(us[0], code)
+    finish_my_deck(svc, code, us[0], vote=True)
+    finish_my_deck(svc, code, us[1], vote=True)
+    assert svc.state(us[0], code)["round"]["waiting_count"] == 1
+    svc.leave(us[2], code)                                            # cai never voted, then leaves
+    assert svc.state(us[0], code)["status"] == "matched"
+
+
+def test_host_can_finish_a_deck_when_someone_goes_quiet(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])                 # 3 of 3 needed
+    svc.update_settings(us[0], code, {"required_yes": 2})
+    for u in us:
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
+                                    "ready": True})
+    svc.start(us[0], code)
+    rid = svc.state(us[0], code)["round"]["id"]
+    finish_my_deck(svc, code, us[1], vote=True)
+    with pytest.raises(ApiError) as e:                                 # not the host
+        svc.finish_deck(us[1], code, {"round_id": rid})
+    assert e.value.status == 403
+    with pytest.raises(ApiError):                                      # host hasn't finished their own deck yet
+        svc.finish_deck(us[0], code, {"round_id": rid})
+    finish_my_deck(svc, code, us[0], vote=True)
+    rnd = svc.state(us[0], code)["round"]
+    assert rnd["status"] == "complete" and rnd["waiting_count"] == 1 and rnd["can_finish"] is True
+    assert svc.state(us[1], code)["round"]["can_finish"] is False
+    svc.finish_deck(us[0], code, {"round_id": rid})                    # cai went quiet: their votes are missing
+    st = svc.state(us[0], code)
+    assert st["status"] == "matched" and st["match"]["yes_count"] == 2
+
+
+def test_finishing_early_without_enough_yes_deals_the_next_deck(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])                 # 3 of 3 needed
+    svc.start(us[0], code)
+    rid = svc.state(us[0], code)["round"]["id"]
+    finish_my_deck(svc, code, us[0], vote=True)
+    finish_my_deck(svc, code, us[1], vote=True)                        # 2 Yes, cai silent: never a Yes
+    svc.finish_deck(us[0], code, {"round_id": rid})
+    st = svc.state(us[0], code)
+    assert st["status"] == "voting" and st["round"]["id"] != rid
+
+
+def test_host_left_lets_a_finished_voter_finish(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    svc.update_settings(us[0], code, {"required_yes": 1})
+    for u in us:
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
+                                    "ready": True})
+    svc.start(us[0], code)
+    rid = svc.state(us[0], code)["round"]["id"]
+    svc.leave(us[0], code)                                             # the host leaves
+    finish_my_deck(svc, code, us[1], vote=False)
+    assert svc.state(us[1], code)["round"]["can_finish"] is True
+    svc.finish_deck(us[1], code, {"round_id": rid})
+    assert svc.state(us[1], code)["round"]["id"] != rid                # nobody said Yes: next deck
+
+
+def test_too_few_people_left_stops_with_a_reason(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])          # 3 of 4 needed
+    svc.start(us[0], code)
+    svc.leave(us[2], code)
+    svc.leave(us[3], code)                                             # only 2 left: 3 Yes is impossible
+    finish_my_deck(svc, code, us[0], vote=True)
+    finish_my_deck(svc, code, us[1], vote=True)
+    st = svc.state(us[0], code)
+    assert st["status"] == "no_match" and st["no_match"]["reason"] == "not_enough_people"
+    assert st["no_match"]["can_keep_going"] is False
+    with pytest.raises(ApiError):
+        svc.continue_room(us[0], code, "keep_going")
+    svc.continue_room(us[0], code, "revise")                           # back to the lobby, lower the count
+    svc.update_settings(us[0], code, {"required_yes": 2})
+    for u in us[:2]:
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
+                                    "ready": True})
+    svc.start(us[0], code)                                             # restarts even though dee and cai left
+    finish_my_deck(svc, code, us[0], vote=True)
+    finish_my_deck(svc, code, us[1], vote=True)
+    assert svc.state(us[0], code)["status"] == "matched"
