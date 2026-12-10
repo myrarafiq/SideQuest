@@ -1,6 +1,7 @@
 import pytest
 
 from rooms import rules
+from rooms.service import RoomService
 
 
 def test_required_yes_at_75_percent():
@@ -49,3 +50,20 @@ def test_card_decisions():
     assert rules.decide_card(3, 0, 0, 3) == "approved"           # the 4th person left: 3 of 4 still wins
     assert rules.decide_card(2, 0, 1, 3, finished_early=True) == "not_approved"   # missing vote is not a Yes
     assert rules.decide_card(3, 0, 1, 3, finished_early=True) == "approved"
+
+
+@pytest.mark.parametrize(
+    ("budgets", "expected"),
+    [([0, 2], 1), ([1, 3], 2), ([3, 3], 4), ([4, 4], 4)],
+)
+def test_group_budget_allows_one_tier_above_the_lowest_choice(budgets, expected):
+    members = [
+        {"username": f"u{i}", "form": {"categories": ["Restaurants"], "max_price": price, "toggles": []}}
+        for i, price in enumerate(budgets)
+    ]
+    categories, max_price, toggles = RoomService._group_preferences(
+        None, members, [member["username"] for member in members]
+    )
+    assert categories == ["Restaurants"]
+    assert max_price == expected
+    assert toggles == []

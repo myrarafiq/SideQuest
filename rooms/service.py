@@ -483,7 +483,9 @@ class RoomService:
                for p in prefs):
             raise ApiError(409, "Everyone must complete their activity and budget preferences first.")
         categories = sorted({cat for p in prefs for cat in p["categories"]})
-        max_price = min(p["max_price"] for p in prefs)
+        # Give the group one price tier of flexibility above its lowest stated budget.
+        # Tier 4 is the "Any" option, so relaxing a tier-3 budget reaches Any.
+        max_price = min(min(p["max_price"] for p in prefs) + 1, 4)
         toggles = sorted({tag for p in prefs for tag in p["toggles"]})
         return categories, max_price, toggles
 
