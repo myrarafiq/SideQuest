@@ -247,8 +247,8 @@ class RoomService:
                 members = self._members(c, room["id"])
                 voter_count = (len(room["cohort"] or []) if room["started"] else
                                sum(m["left_at"] is None for m in members))
-                if not 1 <= raw_required_yes < voter_count:
-                    raise ApiError(400, "The required Yes count must be less than the number of people voting.")
+                if not 1 <= raw_required_yes <= voter_count:
+                    raise ApiError(400, "The required Yes count must be between 1 and the number of people voting.")
                 required_yes = raw_required_yes
             changed = borough != room["borough"] or d != room["outing_date"]
             quorum_changed = required_yes != room["required_yes"]
@@ -354,7 +354,7 @@ class RoomService:
             default_yes = rules.default_required_yes(len(cohort))
             configured_yes = room["required_yes"]
             required_yes = (configured_yes if configured_yes is not None and
-                            1 <= configured_yes < len(cohort) else default_yes)
+                            1 <= configured_yes <= len(cohort) else default_yes)
             start_dt, end_dt = self._common_window(room["outing_date"], windows)
             group_categories, group_price, group_toggles = self._group_preferences(members, cohort)
             eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
@@ -703,7 +703,7 @@ class RoomService:
             "threshold": rules.THRESHOLD,
             "cohort_size": len(cohort) or len(active),
             "required_yes": (room["required_yes"] if room["required_yes"] is not None and
-                             1 <= room["required_yes"] < (len(cohort) if room["started"] and cohort else len(active))
+                             1 <= room["required_yes"] <= (len(cohort) if room["started"] and cohort else len(active))
                              else rules.default_required_yes(max(len(cohort) if room["started"] and cohort else len(active), 1))),
             "default_required_yes": rules.default_required_yes(
                 max(len(cohort) if room["started"] and cohort else len(active), 1)),

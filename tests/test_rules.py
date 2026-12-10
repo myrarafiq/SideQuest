@@ -5,7 +5,7 @@ from rooms import rules
 
 def test_required_yes_at_75_percent():
     assert [rules.required_yes(n) for n in (2, 3, 4, 5)] == [2, 3, 3, 4]
-    assert [rules.default_required_yes(n) for n in (1, 2, 3, 4, 5)] == [0, 1, 2, 3, 4]
+    assert [rules.default_required_yes(n) for n in (1, 2, 3, 4, 5)] == [1, 2, 3, 3, 4]
 
 
 def test_username_normalized_and_validated():

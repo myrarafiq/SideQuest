@@ -418,11 +418,11 @@ function Lobby({ state, code, refresh, leave, options, optionsError }) {
             <select id="required-yes" className="input" value={state.required_yes}
                     disabled={quorumBusy}
                     onChange={(e) => updateRequiredYes(e.target.value)}>
-              {Array.from({ length: state.cohort_size - 1 }, (_, i) => i + 1).map((count) => (
+              {Array.from({ length: state.cohort_size }, (_, i) => i + 1).map((count) => (
                 <option key={count} value={count}>{count} {count === 1 ? "person" : "people"}</option>
               ))}
             </select>
-            <p className="hint">Preselected: {state.default_required_yes} of {state.cohort_size} (75%, capped below the full group). The host can change this.</p>
+            <p className="hint">Preselected: {state.default_required_yes} of {state.cohort_size} (75%, rounded up). The host can choose any count, including everyone.</p>
           </>
         )}
         {isHost ? (

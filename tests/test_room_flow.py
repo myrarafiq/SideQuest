@@ -156,6 +156,7 @@ def test_match_waits_until_full_deck_and_picks_approved_card(svc):
 
 def test_each_person_moves_on_independently_and_votes_all_cards(svc):
     us, code = ready_room(svc, ["ana", "ben"])
+    svc.update_settings(us[0], code, {"required_yes": 1})
     svc.start(us[0], code)
     first = svc.state(us[0], code)["round"]
     vote_one(svc, code, us[0], True)
@@ -301,11 +302,13 @@ def test_state_never_leaks_other_votes(svc):
 
 def test_host_configures_yes_count_below_room_size(svc):
     us, code = ready_room(svc, ["ana", "ben", "cai"])
-    assert svc.state(us[0], code)["required_yes"] == 2  # default 75%, capped below unanimity
+    assert svc.state(us[0], code)["required_yes"] == 3  # 75% rounded up, including unanimity
     svc.update_settings(us[0], code, {"required_yes": 1})
     assert svc.state(us[0], code)["required_yes"] == 1
+    svc.update_settings(us[0], code, {"required_yes": 3})
+    assert svc.state(us[0], code)["required_yes"] == 3
     with pytest.raises(ApiError) as e:
-        svc.update_settings(us[0], code, {"required_yes": 3})
+        svc.update_settings(us[0], code, {"required_yes": 4})
     assert e.value.status == 400
     svc.start(us[0], code)
-    assert svc.state(us[0], code)["required_yes"] == 1
+    assert svc.state(us[0], code)["required_yes"] == 3

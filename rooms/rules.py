@@ -46,10 +46,8 @@ def required_yes(group_size: int, threshold: float = THRESHOLD) -> int:
 
 
 def default_required_yes(group_size: int, threshold: float = THRESHOLD) -> int:
-    """Default to 75%, capped below the full room size; solo lobbies need another member."""
-    if group_size < 1:
-        raise ValueError("group_size must be positive")
-    return min(max(0, group_size - 1), required_yes(group_size, threshold))
+    """Default to the 75% ceiling; unanimity is a valid default or host choice."""
+    return required_yes(group_size, threshold)
 
 
 # -- time windows --------------------------------------------------------------------------------
