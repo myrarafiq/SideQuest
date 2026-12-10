@@ -111,8 +111,12 @@ def common_window(member_windows: list[list[dict]], not_before: int = 0,
 
 
 # -- cards ---------------------------------------------------------------------------------------
-def decide_card(yes: int, no: int, cohort_size: int, needed: int) -> str | None:
-    """Return an approval result only after the entire cohort has voted."""
-    if yes + no < cohort_size:
+def decide_card(yes: int, no: int, still_to_vote: int, needed: int, finished_early: bool = False) -> str | None:
+    """Settle a card once nobody still in the room is left to vote on it (or the host finished the deck early).
+
+    still_to_vote counts cohort members who are still in the room and haven't voted on this card. People who
+    left don't hold the card open; their votes so far still count. A missing vote is never a Yes or a No.
+    """
+    if still_to_vote > 0 and not finished_early:
         return None
     return "approved" if yes >= needed else "not_approved"

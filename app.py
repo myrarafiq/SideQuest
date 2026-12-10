@@ -237,6 +237,11 @@ def room_vote(code):
     return _room_call(lambda: rooms.vote(_user(), code, _body()))
 
 
+@app.post("/api/rooms/<code>/finish-deck")
+def room_finish_deck(code):
+    return _room_call(lambda: rooms.finish_deck(_user(), code, _body()))
+
+
 @app.post("/api/rooms/<code>/continue")
 def room_continue(code):
     return _room_call(lambda: rooms.continue_room(_user(), code, _body().get("action")))
