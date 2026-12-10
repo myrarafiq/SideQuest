@@ -84,10 +84,9 @@ not a claim that five rounds is product-optimal.
 ### Agreement threshold
 
 The host chooses the number of Yes votes needed while the room is in the lobby.
-The default is 75%, rounded up, and capped at one fewer than the voting group so
-one person can disagree. Group sizes 2, 3, 4, and 5 therefore default to 1, 2,
-3, and 4 Yes votes. The choice must be at least one and strictly less than the
-number of people in the voting group. Show the exact count in the UI (for
+The default is 75%, rounded up. Group sizes 2, 3, 4, and 5 therefore default to
+2, 3, 3, and 4 Yes votes. The host can choose any count from one through the
+full voting group, including unanimity. Show the exact count in the UI (for
 example, “3 of 4 needed”). The selected count is locked when voting starts;
 late joins do not change the current denominator.
 

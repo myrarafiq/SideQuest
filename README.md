@@ -77,9 +77,9 @@ Guests claim a username, review the data-use notice, and the host creates a room
 a max price, and an extras choice. Categories from the group are combined, the lowest budget applies, and
 selected extras filter the candidate pool. Everyone votes Yes/No on each card in the same deck at their
 own pace; each person can move on immediately after voting. The group finishes the full deck before a match is chosen. A
-match uses the host's required Yes count, which defaults to 75% rounded up and capped below the full
-group (1/2, 2/3, 3/4, 4/5). The host can adjust it in the lobby; if no card reaches that count, the host
-can continue to another deck.
+match uses the host's required Yes count, which defaults to 75% rounded up (2/2, 3/3, 3/4, 4/5).
+The host can choose any count from one through the full group, including unanimity; if no card reaches
+that count, the host can continue to another deck.
 Each round is 8 cards, up to 5 rounds; then the host can keep going or revise the borough and times.
 
 - `rooms/service.py`: rooms, consent acknowledgments, intake versions, rounds, votes, and the configurable
