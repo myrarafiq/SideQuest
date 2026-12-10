@@ -204,7 +204,7 @@ Suggested tables (names are flexible):
 | `votes` | round, user key, activity ID, Yes/No, timestamp; unique `(round_id, user_key, activity_id)`. |
 | `matches` | room/round, activity ID, threshold and Yes count, created timestamp; one final match per room. |
 | `interaction_events` | pseudonymous event type plus safe room/round/activity metadata for analytics. |
-| Recommender-owned tables (draft in `SideQuest-ML/backend/recommender_api/migrations/001_preference_storage.sql`) | `recommendation_decks`, `user_activity_exposures`, and `user_preference_models`; one separate feature-versioned vector per username. The app's vote table remains the room system's canonical vote record. |
+| Recommender-owned tables (`SideQuest-ML/backend/recommender_api/migrations/001_preference_storage.sql`, applied) | `recommendation_decks`, `user_activity_exposures`, and `user_preference_models`; one separate feature-versioned vector per username. The app's vote table remains the room system's canonical vote record. |
 
 The agreed MVP uses username as the user key. Normalize before checking
 conflicts, enforce uniqueness in the database to handle simultaneous joins,
@@ -323,23 +323,25 @@ lose model feedback after the vote has been saved. Calls are idempotent by
 room, round, member, and activity.
 
 Operational routes are `GET /health`, `GET /ready`, and
-`GET /v1/catalog/status`. `/ready` will stay unavailable until the recommender
-SQL migration has been applied. The FastAPI service needs `DATABASE_URL` and
-`RECOMMENDER_SERVICE_TOKEN`; Flask needs `RECOMMENDER_BASE_URL` and the same
-service token. Keep secrets only in local ignored env files/Railway variables.
+`GET /v1/catalog/status`. The model API is deployed at
+`https://recommender-api-production-03dc7e98.up.railway.app`; `/ready` passes
+and the service has the 46,195-row catalog cached. Flask's Railway variables
+should set `RECOMMENDER_BASE_URL` to that base URL and use the same
+`RECOMMENDER_SERVICE_TOKEN` as the model service. Keep secrets only in local
+ignored env files/Railway variables.
 
 ### Current database facts and migration boundary
 
-The Railway database currently has only `places_catalog` (46,195 rows); there
-are no app room/vote or model tables. All current `master_id` values are unique
-in the data but there is no database key/index. The current catalog import
-uses `if_exists="replace"`, which would drop added constraints, so do not add
-a catalog foreign key until that loader is changed. The model SQL is a draft
-and has **not** been run against Railway. Its `user_preference_models` key is
-`(user_id, feature_schema_version)` and stores status, vector, bias, vote
-count, and versions; `user_activity_exposures` stores each user's exposure,
-nullable vote, and the exact item vector snapshot; `recommendation_decks`
-makes a round retry deterministic. No vector DB or `pgvector` is needed.
+The Railway database has `places_catalog` (46,195 rows) plus the three model
+tables created by the initial migration. All current `master_id` values are
+unique in the data but there is no database key/index. The current catalog
+import uses `if_exists="replace"`, which would drop added constraints, so do
+not add a catalog foreign key until that loader is changed.
+`user_preference_models` is keyed by `(user_id, feature_schema_version)` and
+stores status, vector, bias, vote count, and versions;
+`user_activity_exposures` stores each user's exposure, nullable vote, and the
+exact item vector snapshot; `recommendation_decks` makes a round retry
+deterministic. No vector DB or `pgvector` is needed.
 
 ### Shehreyar — full-stack website and model-endpoint integration
 
@@ -439,21 +441,22 @@ item features, training, group scoring, or the model-owned Postgres tables.
 - Start a small consented pilot only after teammate review of the data notice
   and retention period.
 
-### Phase F — FastAPI model service deployment (you and me)
+### Phase F — FastAPI model service deployment (deployed)
 
-- Shehreyar finishes the Flask-to-FastAPI endpoint integration and feedback
-  outbox/retry. We review request/response compatibility together.
-- We apply the reviewed model migration to a staging database. The current
-  migration is a draft and the live database has not been changed.
-- Deploy `SideQuest-ML/backend/recommender_api/` as its own Railway service
-  with one worker, `DATABASE_URL`, and a new service token in Railway
-  variables. Set Flask's `RECOMMENDER_BASE_URL` and matching token in its
-  Railway variables; never put the token in React or source control.
-- Verify `/health`, `/ready`, and `/v1/catalog/status`; make a staged round,
-  confirm eight activity IDs hydrate to the expected cards, send votes, and
-  confirm each user's own profile row changes after its training threshold.
-- Keep production traffic off until staging validates room authorization,
-  hard filters, retry handling, data privacy, and cold-start/personalized modes.
+- The model API is deployed as the separate Railway `recommender-api` service
+  at `https://recommender-api-production-03dc7e98.up.railway.app`, using one
+  worker and the existing Postgres service.
+- The additive storage migration is applied. `/health` and `/ready` pass, and
+  `/v1/catalog/status` reports 46,195 cached activities with the 21-feature
+  schema.
+- Smoke checks verified service-token enforcement, deck ranking, idempotent
+  retries, vote recording, separate per-user model fitting at 20 labels, and
+  personalized ranking after training. Temporary test rows were deleted.
+  These checks used synthetic votes and do not establish real-world quality.
+- Shehreyar's remaining work is Flask-to-FastAPI endpoint integration and
+  feedback outbox/retry. Keep the token in Railway variables; never put it in
+  React or source control. Review room authorization, hard-filter handling,
+  and failure recovery before the website sends user traffic.
 
 ## 9. Experiment packet for the team
 
