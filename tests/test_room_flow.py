@@ -1,0 +1,248 @@
+"""End-to-end room flow against a real Postgres (APP_DATABASE_URL) with a fake model and a controllable clock.
+
+Skipped when APP_DATABASE_URL isn't set. Every test uses a fresh schema so it never touches real room data.
+"""
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from rooms import rules
+from rooms.model_client import ModelServiceError
+from rooms.service import ApiError, RoomService
+
+URL = os.environ.get("APP_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not URL, reason="APP_DATABASE_URL not set")
+IDS = [f"place-{i:03d}" for i in range(60)]
+
+
+class FakeCatalog:
+    def __init__(self):
+        self.pool = IDS
+
+    def eligible_ids(self, borough, when, needs_wheelchair):
+        return list(self.pool)
+
+    def card(self, activity_id, when):
+        return {"id": activity_id, "name": activity_id}
+
+
+class FakeModel:
+    def __init__(self):
+        self.down = False
+        self.feedback_calls = []
+        self.decks = {}
+
+    def recommend(self, room_id, round_id, members, eligible, exclude, deck_size, threshold):
+        if self.down:
+            raise ModelServiceError("down")
+        deck = [a for a in eligible if a not in set(exclude)][:deck_size]
+        self.decks.setdefault(round_id, deck)
+        assert self.decks[round_id] == deck            # retries must send the same pool
+        return {"recommendations": [{"activity_id": a, "position": i} for i, a in enumerate(deck)],
+                "mode": "cold_start", "ranker_version": "fake", "feature_schema_version": "x",
+                "eligible_pool_size": len(eligible)}
+
+    def feedback(self, payload):
+        if self.down:
+            raise ModelServiceError("down")
+        self.feedback_calls.append(payload)
+        return {"status": "ok"}
+
+
+class Clock:
+    def __init__(self):
+        self.t = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)   # 10:00 in New York
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def svc():
+    schema = "t_" + uuid4().hex[:10]
+    eng = create_engine(URL.replace("postgresql://", "postgresql+psycopg://", 1),
+                        connect_args={"options": f"-csearch_path={schema}"})
+    with eng.begin() as c:
+        c.execute(text(f"CREATE SCHEMA {schema}"))
+    clock = Clock()
+    s = RoomService(eng, FakeCatalog(), FakeModel(), ["Brooklyn", "Manhattan"], ["Restaurants"], ["kids"], clock)
+    s.init_schema()
+    s.clock_obj = clock
+    yield s
+    with eng.begin() as c:
+        c.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+    eng.dispose()
+
+
+def users(svc, *names):
+    return [svc.claim(n)["username"] for n in names]
+
+
+def ready_room(svc, names, windows=None):
+    us = users(svc, *names)
+    code = svc.create_room(us[0])["code"]
+    for u in us[1:]:
+        svc.join_room(u, code)
+    svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
+    for u in us:
+        svc.update_intake(u, code, {"windows": windows or [{"start": "18:00", "end": "22:00"}],
+                                    "needs_wheelchair": False, "form": None, "ready": True})
+    return us, code
+
+
+def vote_all(svc, code, us, votes):
+    st = svc.state(us[0], code)
+    rnd = st["round"]
+    for u, v in zip(us, votes):
+        if v is None:
+            continue
+        try:
+            svc.vote(u, code, {"round_id": rnd["id"], "position": rnd["position"], "vote": v})
+        except ApiError as e:
+            assert e.status == 409          # card already decided by earlier votes
+    return svc.state(us[0], code)
+
+
+def test_username_held_two_hours(svc):
+    svc.claim("Ali")
+    with pytest.raises(ApiError) as e:
+        svc.claim("ali")
+    assert e.value.status == 409
+    svc.clock_obj.t += timedelta(hours=2, minutes=1)
+    assert svc.claim("ALI")["username"] == "ali"
+
+
+def test_match_ends_room_as_soon_as_threshold_reached(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])
+    svc.start(us[0], code)
+    st = svc.state(us[1], code)
+    assert st["status"] == "voting" and st["required_yes"] == 3 and st["round"]["position"] == 0
+    st = vote_all(svc, code, us, [True, True, True, None])   # 3 of 4: match without waiting for dee
+    assert st["status"] == "matched"
+    assert st["match"]["yes_count"] == 3 and st["match"]["card"]["id"] == "place-000"
+    assert len(svc.model.feedback_calls) == 3
+
+
+def test_card_skips_once_threshold_impossible(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai", "dee"])
+    svc.start(us[0], code)
+    st = vote_all(svc, code, us, [False, False, None, None])   # 2 No of 4: can't reach 3
+    assert st["round"]["position"] == 1 and st["round"]["voted_count"] == 0
+
+
+def test_timeout_moves_on_without_counting_missing_votes_as_no(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    svc.start(us[0], code)
+    vote_all(svc, code, us, [True, True, None])
+    svc.clock_obj.t += timedelta(seconds=31)
+    st = svc.state(us[0], code)
+    assert st["round"]["position"] == 1
+    with svc.db.begin() as c:
+        row = c.execute(text("SELECT outcome, yes_count, no_count FROM app_card_results")).one()
+    assert tuple(row) == ("timeout", 2, 0)
+
+
+def test_vote_is_final_and_stale_card_rejected(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    svc.start(us[0], code)
+    rnd = svc.state(us[0], code)["round"]
+    body = {"round_id": rnd["id"], "position": 0, "vote": True}
+    assert svc.vote(us[0], code, body)["recorded"] is True
+    assert svc.vote(us[0], code, {**body, "vote": False})["recorded"] is False   # no change of mind
+    svc.clock_obj.t += timedelta(seconds=31)
+    with pytest.raises(ApiError) as e:
+        svc.vote(us[1], code, body)
+    assert e.value.status == 409
+
+
+def test_five_rounds_then_keep_going_or_revise(svc):
+    us, code = ready_room(svc, ["ana", "ben"])
+    svc.start(us[0], code)
+    for _ in range(rules.MAX_ROUNDS * rules.DECK_SIZE):
+        vote_all(svc, code, us, [False, None])
+    st = svc.state(us[0], code)
+    assert st["status"] == "no_match" and st["no_match"]["reason"] == "rounds"
+    with pytest.raises(ApiError):
+        svc.continue_room(us[1], code, "keep_going")              # host only
+    svc.continue_room(us[0], code, "keep_going")
+    st = svc.state(us[0], code)
+    assert st["status"] == "voting" and st["round"]["round_no"] == 6 and st["round"]["card"]["id"] == "place-040"
+
+
+def test_out_of_places_offers_only_revise(svc):
+    svc.catalog.pool = IDS[:10]
+    us, code = ready_room(svc, ["ana", "ben"])
+    svc.start(us[0], code)
+    for _ in range(10):
+        vote_all(svc, code, us, [False, None])
+    st = svc.state(us[0], code)
+    assert st["status"] == "no_match" and st["no_match"]["can_keep_going"] is False
+    with pytest.raises(ApiError):
+        svc.continue_room(us[0], code, "keep_going")
+    svc.continue_room(us[0], code, "revise")
+    assert svc.state(us[0], code)["status"] == "lobby"
+
+
+def test_join_rules(svc):
+    us, code = ready_room(svc, ["ana", "ben"])
+    late, other = users(svc, "zed", "yan")
+    svc.create_room(other)
+    with pytest.raises(ApiError) as e:
+        svc.join_room(other, code)
+    assert "already in room" in e.value.message                  # one active room per username
+    svc.start(us[0], code)
+    with pytest.raises(ApiError) as e:
+        svc.join_room(late, code)
+    assert e.value.status == 409 and "started" in e.value.message
+
+
+def test_start_blocked_until_ready_and_overlapping(svc):
+    us = users(svc, "ana", "ben")
+    code = svc.create_room(us[0])["code"]
+    svc.join_room(us[1], code)
+    svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
+    svc.update_intake(us[0], code, {"windows": [{"start": "18:00", "end": "19:00"}], "needs_wheelchair": False,
+                                    "ready": True})
+    with pytest.raises(ApiError) as e:
+        svc.start(us[0], code)
+    assert "ben" in e.value.message
+    svc.update_intake(us[1], code, {"windows": [{"start": "18:45", "end": "20:00"}], "needs_wheelchair": True,
+                                    "ready": True})
+    with pytest.raises(ApiError) as e:                         # only 15 minutes in common
+        svc.start(us[0], code)
+    assert "overlap" in e.value.message
+
+
+def test_model_outage_keeps_round_pending_and_retries(svc):
+    us, code = ready_room(svc, ["ana", "ben"])
+    svc.model.down = True
+    svc.start(us[0], code)
+    st = svc.state(us[0], code)
+    assert st["status"] == "voting" and st["round"]["status"] == "pending" and st["model_error"]
+    svc.model.down = False
+    svc._fill_pending(code, force=True)
+    st = svc.state(us[0], code)
+    assert st["round"]["status"] == "open" and st["model_error"] is None
+
+
+def test_feedback_survives_model_outage(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    svc.start(us[0], code)
+    svc.model.down = True
+    vote_all(svc, code, us, [True, None, None])
+    assert svc.model.feedback_calls == []
+    svc.model.down = False
+    assert svc.flush_outbox(force=True) == 1
+    assert svc.model.feedback_calls[0]["username"] == "ana"
+
+
+def test_state_never_leaks_other_votes(svc):
+    us, code = ready_room(svc, ["ana", "ben", "cai"])
+    svc.start(us[0], code)
+    vote_all(svc, code, us, [True, None, None])
+    st = svc.state(us[1], code)
+    assert st["round"]["voted_count"] == 1 and st["round"]["my_vote"] is None
+    assert all(set(m) == {"display_name", "is_creator", "is_me", "ready", "in_cohort"} for m in st["members"])

@@ -30,8 +30,11 @@ def load_dotenv(path):
 
 
 load_dotenv(ROOT / ".env")
-DATABASE_URL = os.environ.get("DATABASE_URL")   # set on Railway: the catalog is read from Postgres
 CATALOG = Path(os.environ.get("SIDEQUEST_CATALOG", DEFAULT_CATALOG)).expanduser()
+# The catalog comes from the local parquet when it exists (local dev), otherwise from Postgres (Railway).
+DATABASE_URL = None if CATALOG.exists() else os.environ.get("DATABASE_URL")
+# Room/vote tables: APP_DATABASE_URL (local Docker Postgres) if set, else the main DATABASE_URL.
+APP_DATABASE_URL = os.environ.get("APP_DATABASE_URL") or os.environ.get("DATABASE_URL")
 if not DATABASE_URL and not CATALOG.exists():
     sys.exit(f"Place catalog not found at {CATALOG}.\n"
              "Clone SideQuest-ML next to this repo, or set SIDEQUEST_CATALOG in .env (see README).")
@@ -46,12 +49,15 @@ from group import GroupRecommender, Member, Room  # noqa: E402
 from recommend import Recommender  # noqa: E402
 
 
+def sqlalchemy_url(url):
+    return url.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
+
+
 def load_catalog_from_db(url):
     """Read the places_catalog table (loaded by scripts/load_catalog.py) into the same shape as the parquet."""
     import pandas as pd
     from sqlalchemy import create_engine
-    url = url.replace("postgres://", "postgresql+psycopg://", 1).replace("postgresql://", "postgresql+psycopg://", 1)
-    df = pd.read_sql_table("places_catalog", create_engine(url))
+    df = pd.read_sql_table("places_catalog", create_engine(sqlalchemy_url(url)))
     df = df[df["activity_category"].isin(CATEGORIES) & df["price_final"].notna()]
     return df.reset_index(drop=True)
 
@@ -63,6 +69,20 @@ app = Flask(__name__)
 app.json.sort_keys = False      # keep each card's fields in their per-category order
 TOGGLES = ["kids", "outdoors", "nightlife"]
 DIST = ROOT / "frontend" / "dist"   # production build of the React app (Vite)
+
+# -- rooms: guest sessions, lobby, in-sync voting (see rooms/service.py) ---------------------------------
+sys.path.insert(0, str(ROOT))
+from sqlalchemy import create_engine  # noqa: E402
+
+from rooms.catalog import RoomCatalog  # noqa: E402
+from rooms.model_client import ModelClient  # noqa: E402
+from rooms.service import ApiError, RoomService  # noqa: E402
+
+rooms = None
+if APP_DATABASE_URL:
+    rooms = RoomService(create_engine(sqlalchemy_url(APP_DATABASE_URL), pool_pre_ping=True),
+                        RoomCatalog(engine), ModelClient(), BOROUGHS, CATEGORIES, TOGGLES)
+    rooms.init_schema()
 
 
 def parse_room(body):
@@ -139,11 +159,89 @@ def recommend():
     return jsonify(result)
 
 
+# -- room API --------------------------------------------------------------------------------------------
+# The browser sends its guest session token as "Authorization: Bearer <token>". Flask resolves the username
+# from it; the browser never names the user it acts as, and never talks to the model service.
+def _room_call(fn):
+    if rooms is None:
+        return jsonify({"error": "Rooms need a database: set APP_DATABASE_URL or DATABASE_URL."}), 503
+    try:
+        return jsonify(fn())
+    except ApiError as exc:
+        return jsonify({"error": exc.message}), exc.status
+
+
+def _user():
+    header = request.headers.get("Authorization", "")
+    return rooms.auth(header[7:] if header.startswith("Bearer ") else None)
+
+
+def _body():
+    return request.get_json(silent=True) or {}
+
+
+@app.post("/api/session/claim")
+def session_claim():
+    return _room_call(lambda: rooms.claim(_body().get("username")))
+
+
+@app.get("/api/session/me")
+def session_me():
+    return _room_call(lambda: rooms.me(_user()))
+
+
+@app.post("/api/rooms")
+def room_create():
+    return _room_call(lambda: rooms.create_room(_user()))
+
+
+@app.post("/api/rooms/join")
+def room_join():
+    return _room_call(lambda: rooms.join_room(_user(), _body().get("code")))
+
+
+@app.get("/api/rooms/<code>")
+def room_state(code):
+    return _room_call(lambda: rooms.state(_user(), code))
+
+
+@app.put("/api/rooms/<code>/settings")
+def room_settings(code):
+    return _room_call(lambda: rooms.update_settings(_user(), code, _body()))
+
+
+@app.put("/api/rooms/<code>/me/intake")
+def room_intake(code):
+    return _room_call(lambda: rooms.update_intake(_user(), code, _body()))
+
+
+@app.post("/api/rooms/<code>/start")
+def room_start(code):
+    return _room_call(lambda: rooms.start(_user(), code))
+
+
+@app.post("/api/rooms/<code>/vote")
+def room_vote(code):
+    return _room_call(lambda: rooms.vote(_user(), code, _body()))
+
+
+@app.post("/api/rooms/<code>/continue")
+def room_continue(code):
+    return _room_call(lambda: rooms.continue_room(_user(), code, _body().get("action")))
+
+
+@app.post("/api/rooms/<code>/leave")
+def room_leave(code):
+    return _room_call(lambda: rooms.leave(_user(), code))
+
+
 @app.get("/<path:filename>")
 def frontend_asset(filename):
-    """JS, CSS, and other files emitted by `npm run build`."""
+    """JS, CSS, and other files emitted by `npm run build`; /join/<code> links open the app."""
     if (DIST / filename).is_file():
         return send_from_directory(DIST, filename)
+    if filename.startswith("join/"):
+        return home()
     return ("Not found", 404)
 
 
