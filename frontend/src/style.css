@@ -192,25 +192,41 @@ input[type="time"], input[type="date"] { color-scheme: light; }
 
 /* match */
 .match { position: relative; }
-.approved { font-size: 1.2rem; font-weight: 800; color: var(--accent); margin: 0; }
-.confetti { position: absolute; inset: -1rem 0 auto; height: 10rem; pointer-events: none; overflow: hidden; }
-.confetti i { position: absolute; top: -10px; width: 8px; height: 14px; border-radius: 2px;
-  background: var(--text); animation: fall 2.6s ease-in forwards; }
-.confetti i:nth-child(3n) { background: var(--accent); }
-.confetti i:nth-child(3n + 1) { background: var(--tan); }
-.confetti i:nth-child(odd) { animation-duration: 2.1s; }
-.confetti i:nth-child(1) { left: 4%; } .confetti i:nth-child(2) { left: 10%; } .confetti i:nth-child(3) { left: 16%; }
-.confetti i:nth-child(4) { left: 22%; } .confetti i:nth-child(5) { left: 28%; } .confetti i:nth-child(6) { left: 34%; }
-.confetti i:nth-child(7) { left: 40%; } .confetti i:nth-child(8) { left: 46%; } .confetti i:nth-child(9) { left: 52%; }
-.confetti i:nth-child(10) { left: 58%; } .confetti i:nth-child(11) { left: 64%; } .confetti i:nth-child(12) { left: 70%; }
-.confetti i:nth-child(13) { left: 76%; } .confetti i:nth-child(14) { left: 82%; } .confetti i:nth-child(15) { left: 88%; }
-.confetti i:nth-child(16) { left: 94%; } .confetti i:nth-child(17) { left: 7%; } .confetti i:nth-child(18) { left: 61%; }
+.approved { font-size: 1.1rem; font-weight: 800; color: var(--accent); margin: 0; }
+.approved-pill { display: inline-block; background: var(--chip); border: 1.5px solid var(--tan); border-radius: 999px;
+  padding: 0.3rem 0.9rem; }
 
+/* match moment: title pops, details fade up, card bounces in, confetti drops over everything */
+.match-in { animation: rise 0.5s ease-out var(--d, 0s) both; }
+.match-title { animation: pop-title 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.35) 0.15s both; }
+.match-card { animation: pop-card 0.8s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.65s both; }
+.match-card .activity { box-shadow: 0 0 0 4px var(--panel), 0 0 0 6px var(--accent), 0 24px 50px -24px rgba(43, 33, 27, 0.55); }
+
+.confetti-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 50; }
+.confetti-piece { position: absolute; top: 0; left: var(--x); opacity: 0;
+  animation: drop var(--dur) cubic-bezier(0.3, 0.55, 0.5, 1) var(--delay) forwards; }
+.confetti-paper { display: block; width: var(--w); height: var(--h); background: var(--c);
+  box-shadow: 0 0 0 0.5px rgba(43, 33, 27, 0.18); animation: flutter var(--flip) ease-in-out infinite alternate; }
+.confetti-rect { border-radius: 2px; }
+.confetti-strip { border-radius: 3px; }
+.confetti-circle { border-radius: 50%; }
+
+@keyframes drop {
+  0% { opacity: 1; transform: translate3d(0, -8vh, 0) rotate(0deg); }
+  30% { transform: translate3d(calc(var(--drift) * 0.7), 28vh, 0) rotate(calc(var(--rot) * 0.3)); }
+  60% { transform: translate3d(calc(var(--drift) * -0.3), 62vh, 0) rotate(calc(var(--rot) * 0.65)); }
+  88% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(var(--drift), 108vh, 0) rotate(var(--rot)); }
+}
+@keyframes flutter { from { transform: rotateX(0deg) rotateY(0deg); } to { transform: rotateX(70deg) rotateY(160deg); } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes pop-title { 0% { opacity: 0; transform: scale(0.6); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes pop-card { 0% { opacity: 0; transform: translateY(40px) scale(0.85) rotate(-3deg); }
+  100% { opacity: 1; transform: none; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: 0.55; } }
 @keyframes deal { from { transform: translateY(24px) scale(0.96); opacity: 0; } }
 @keyframes shuffle { 50% { transform: translateX(28px) rotate(8deg); } }
-@keyframes fall { to { transform: translateY(11rem) rotate(540deg); opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

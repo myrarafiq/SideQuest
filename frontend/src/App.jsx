@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ActivityCard, { CategoryArt, MapsLink } from "./ActivityCard.jsx";
+import Confetti from "./Confetti.jsx";
 import { api, clearToken, getToken, setToken } from "./api.js";
 
 const POLL_MS = 2000;
@@ -653,15 +654,26 @@ function Voting({ state, code, refresh, leave }) {
 // -- results -------------------------------------------------------------------------------------------
 function Matched({ state, leave }) {
   const m = state.match;
+  useEffect(() => {   // a little buzz on phones that support it (browsers only allow it after a tap)
+    if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.([40, 60, 90]);
+  }, []);
   return (
     <section className="stack match">
-      <div className="confetti" aria-hidden="true">{Array.from({ length: 18 }, (_, i) => <i key={i} />)}</div>
-      <p className="kicker center">It's a match</p>
-      <h1 className="h1-small center">You're going to {m?.card?.name}!</h1>
-      <p className="approved center">{m?.yes_count} of {m?.cohort_size} approved</p>
-      {state.window && <p className="muted center">{state.window.date} · from {state.window.start}</p>}
-      <ActivityCard card={m?.card}><MapsLink card={m?.card} /></ActivityCard>
-      <button className="btn btn-primary btn-block" onClick={leave}>Done — plan another</button>
+      <Confetti />
+      <p className="kicker center match-in" style={{ "--d": "0.05s" }}>It's a match</p>
+      <h1 className="h1-small center match-title">You're going to {m?.card?.name}!</h1>
+      <p className="approved center match-in" style={{ "--d": "0.45s" }}>
+        <span className="approved-pill">{m?.yes_count} of {m?.cohort_size} approved</span>
+      </p>
+      {state.window && (
+        <p className="muted center match-in" style={{ "--d": "0.55s" }}>{state.window.date} · from {state.window.start}</p>
+      )}
+      <div className="match-card">
+        <ActivityCard card={m?.card}><MapsLink card={m?.card} /></ActivityCard>
+      </div>
+      <button className="btn btn-primary btn-block match-in" style={{ "--d": "1s" }} onClick={leave}>
+        Done — plan another
+      </button>
     </section>
   );
 }
