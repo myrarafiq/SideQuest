@@ -185,7 +185,14 @@ def _body():
 
 @app.post("/api/session/claim")
 def session_claim():
-    return _room_call(lambda: rooms.claim(_body().get("username"), _body().get("data_use_consent") is True))
+    body = _body()
+    return _room_call(lambda: rooms.claim(body.get("username"), body.get("pin"),
+                                          data_use_consent=body.get("data_use_consent") is True))
+
+
+@app.put("/api/session/pin")
+def session_pin():
+    return _room_call(lambda: rooms.set_pin(_user(require_data_use_consent=False), _body().get("pin")))
 
 
 @app.get("/api/session/me")

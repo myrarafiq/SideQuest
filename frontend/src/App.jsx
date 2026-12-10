@@ -112,6 +112,8 @@ export default function App() {
       <button className="btn" onClick={loadMe}>Try again</button></div> : <Loading />;
   } else if (me.data_use_consent_version !== DATA_USE_CONSENT_VERSION) {
     screen = <DataUseConsent onAccepted={loadMe} onSignOut={signOut} />;
+  } else if (!me.has_pin) {
+    screen = <SetPin me={me} onDone={loadMe} />;
   } else if (me.active_room) {
     screen = <Room code={me.active_room} options={options} optionsError={optionsError}
       onExit={exitRoom} onSessionLost={signOut} />;
@@ -135,8 +137,19 @@ function Loading({ label = "Loading…" }) {
 }
 
 // -- username ----------------------------------------------------------------------------------------
+const pinOk = (pin) => /^[0-9]{4}$/.test(pin);
+
+function PinInput({ id, value, onChange, autoComplete }) {
+  return (
+    <input id={id} className="input input-big input-pin" value={value} type="password" inputMode="numeric"
+           pattern="[0-9]*" autoComplete={autoComplete} placeholder="••••"
+           onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, "").slice(0, 4))} />
+  );
+}
+
 function Welcome({ onClaimed }) {
   const [name, setName] = useState("");
+  const [pin, setPin] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
@@ -146,7 +159,7 @@ function Welcome({ onClaimed }) {
     setBusy(true);
     setError("");
     try {
-      const res = await api("POST", "/api/session/claim", { username: name, data_use_consent: accepted });
+      const res = await api("POST", "/api/session/claim", { username: name, pin, data_use_consent: accepted });
       onClaimed(res.token);
     } catch (err) {
       setError(err.message);
@@ -161,14 +174,18 @@ function Welcome({ onClaimed }) {
       <h1>Swipe until your whole crew says <em>yes</em>.</h1>
       <p className="lede">Make a room, share the code, and vote on NYC spots together.</p>
       <form className="panel" onSubmit={submit}>
-        <label htmlFor="username" className="label">Pick a username</label>
-        <input id="username" className="input input-big" value={name} autoFocus autoComplete="off"
+        <label htmlFor="username" className="label">Username</label>
+        <input id="username" className="input input-big" value={name} autoFocus autoComplete="username"
                maxLength={20} placeholder="e.g. sam_k" onChange={(e) => setName(e.target.value)} />
-        <p className="hint">3–20 letters, numbers, _ or -. It's yours while you're active and for 2 hours after.
-          SideQuest learns what you like under this name.</p>
+        <label htmlFor="pin" className="label">4-digit PIN</label>
+        <PinInput id="pin" value={pin} onChange={setPin} autoComplete="current-password" />
+        <p className="hint">New here? Pick a username (3–20 letters, numbers, _ or -) and a PIN. The name is yours
+          for good, and SideQuest learns what you like under it. Been here before? Enter the same name and PIN to
+          sign back in on any device.</p>
         <DataUseDisclosure accepted={accepted} onChange={setAccepted} />
         <ErrorText>{error}</ErrorText>
-        <button className="btn btn-primary btn-block" disabled={busy || name.trim().length < 3 || !accepted}>
+        <button className="btn btn-primary btn-block"
+                disabled={busy || name.trim().length < 3 || !pinOk(pin) || !accepted}>
           {busy ? "Checking…" : "Let's go"}
         </button>
       </form>
@@ -208,6 +225,50 @@ function DataUseConsent({ onAccepted, onSignOut }) {
           {busy ? "Saving…" : "Agree and continue"}
         </button>
         <button type="button" className="link" onClick={onSignOut}>Sign out</button>
+      </form>
+    </section>
+  );
+}
+
+function SetPin({ me, onDone }) {
+  const [pin, setPin] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const mismatch = pinOk(pin) && pinOk(again) && pin !== again;
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("PUT", "/api/session/pin", { pin });
+      await onDone();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="stack">
+      <div>
+        <p className="kicker">One more step</p>
+        <h1 className="h1-small">Set a PIN for @{me.display_name}</h1>
+      </div>
+      <form className="panel" onSubmit={submit}>
+        <p className="muted">Usernames are now yours for good. Your PIN lets you sign back in as
+          @{me.display_name} on any phone or browser, and keeps anyone else out.</p>
+        <label htmlFor="new-pin" className="label">4-digit PIN</label>
+        <PinInput id="new-pin" value={pin} onChange={setPin} autoComplete="new-password" />
+        <label htmlFor="new-pin-again" className="label">Type it again</label>
+        <PinInput id="new-pin-again" value={again} onChange={setAgain} autoComplete="new-password" />
+        {mismatch && <p className="hint">The PINs don't match.</p>}
+        <ErrorText>{error}</ErrorText>
+        <button className="btn btn-primary btn-block" disabled={busy || !pinOk(pin) || pin !== again}>
+          {busy ? "Saving…" : "Save PIN"}
+        </button>
       </form>
     </section>
   );

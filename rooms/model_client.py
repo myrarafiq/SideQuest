@@ -57,13 +57,18 @@ class ModelClient:
             raise ModelServiceError(f"model service unreachable: {e}") from e
 
     def recommend(self, room_id: str, round_id: str, members: list[str], eligible: list[str],
-                  exclude: list[str], deck_size: int, threshold: float) -> dict:
-        return self._call("POST", "/internal/v1/recommendations", {
+                  exclude: list[str], deck_size: int, threshold: float,
+                  member_categories: dict[str, list[str]] | None = None) -> dict:
+        body = {
             "room_id": room_id, "round_id": round_id,
             "member_ids": [self.user_id(m) for m in members],
             "threshold": threshold, "eligible_activity_ids": eligible,
             "exclude_activity_ids": exclude, "deck_size": deck_size,
-            "feature_schema_version": FEATURE_SCHEMA_VERSION})
+            "feature_schema_version": FEATURE_SCHEMA_VERSION}
+        if member_categories:
+            # each member's chosen categories, so the deck includes at least one place for everyone
+            body["member_categories"] = {self.user_id(m): cats for m, cats in member_categories.items()}
+        return self._call("POST", "/internal/v1/recommendations", body)
 
     def feedback(self, payload: dict) -> dict:
         """payload: room_id, round_id, username, activity_id, vote (username is mapped to the model's user id)."""

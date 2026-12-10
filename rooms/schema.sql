@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS app_users (
 -- Additive migration for databases created before the data-use notice.
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS data_use_consent_version TEXT;
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS data_use_consent_at TIMESTAMPTZ;
+-- Usernames are permanent: a 4-digit PIN (salted PBKDF2) signs the owner back in on any device.
+-- NULL pin_hash = a username from before PINs; its owner sets one from the browser they're signed in on.
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS pin_hash TEXT;
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS pin_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS pin_locked_until TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS app_rooms (
     id            TEXT PRIMARY KEY,               -- uuid, also sent to the model service as room_id
