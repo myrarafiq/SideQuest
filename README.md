@@ -70,6 +70,33 @@ be updated from GitHub after that branch is merged before Flask sends traffic.
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
 `SideQuest-ML/data/places_v1.parquet`.
 
+## Rooms and voting
+
+Guests claim a username, the host creates a room and shares its code or `/join/<code>` link, everyone adds
+their free time windows and wheelchair answer (the v1 preference form is optional and logged only), and
+the host starts voting. Everyone sees the same card for up to 30 seconds and votes Yes/No once. A card
+wins as soon as 75% of the group (2/2, 3/3, 3/4, 4/5) say Yes, and skips as soon as that's impossible.
+Each round is 8 cards, up to 5 rounds; then the host can keep going or revise the borough and times.
+
+- `rooms/service.py`: rooms, rounds, votes, and the 75% rule, on Postgres. There's no background worker:
+  every poll closes an expired card.
+- `rooms/catalog.py`: the hard filters (borough; open at the start of the shared window and not closing
+  within 30 min, unknown hours allowed but labelled; confirmed wheelchair access if anyone needs it).
+- `rooms/model_client.py`: Flask calls the recommender service (`SideQuest-ML/backend/recommender_api`)
+  server-to-server for each round's deck, and forwards every vote through an outbox so an outage loses nothing.
+- `frontend/src/App.jsx`: the screens (username, create/join, lobby, voting, match / no match).
+
+Local setup (once): start a Postgres for the room tables, then add `APP_DATABASE_URL`,
+`RECOMMENDER_BASE_URL`, `RECOMMENDER_SERVICE_TOKEN` and `MODEL_USER_PREFIX=dev-` to `.env`
+(see `.env.example`). The tables are created on start.
+
+```bash
+docker run -d --name sidequest-pg -e POSTGRES_PASSWORD=<pick one> -e POSTGRES_DB=sidequest -p 127.0.0.1:55433:5432 postgres:16
+```
+
+Tests: `pip install pytest && pytest tests` (the room-flow tests need `APP_DATABASE_URL`; each uses a
+throwaway schema).
+
 ## What's here
 
 | Path | What |

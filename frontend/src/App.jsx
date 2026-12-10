@@ -1,332 +1,707 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ActivityCard, { CategoryArt, MapsLink } from "./ActivityCard.jsx";
+import { api, clearToken, getToken, setToken } from "./api.js";
 
-const FIELD_LABELS = {
-  cuisine: "Cuisine",
-  type: "Type",
-  price_range: "Price",
-  price_note: "Price",
-  rating: "Rating",
-  neighborhood: "Where",
-  open_until: "Hours",
-  inspection_grade: "Health",
-  free: "Price",
-  free_if_library: "Price",
-  size: "Size",
-  nearest_subway: "Subway",
-  official_label: "",
-  famous: "",
-  venue_note: "",
-};
+const POLL_MS = 2000;
 
-function nextFridayEvening() {
-  const next = new Date();
-  next.setDate(next.getDate() + ((5 - next.getDay() + 7) % 7 || 7));
-  next.setHours(19, 30, 0, 0);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T${pad(next.getHours())}:${pad(next.getMinutes())}`;
+function joinCodeFromUrl() {
+  const m = window.location.pathname.match(/^\/join\/([A-Za-z0-9-]+)/);
+  return m ? m[1].toUpperCase() : "";
 }
 
-function blankMember(index) {
-  return {
-    name: `Person ${index + 1}`,
-    max_price: 2,
-    categories: [],
-    toggles: [],
-    needs_wheelchair: false,
-  };
+function prettyDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
-function withToggled(order, selected, value, checked) {
-  const next = new Set(selected);
-  if (checked) next.add(value);
-  else next.delete(value);
-  return order.filter((item) => next.has(item));
+function Logo() {
+  return <div className="logo">side<span>quest</span></div>;
 }
 
-function deckNotes(data) {
-  if (!data.deck.length) {
-    return data.message || "Nothing fits. Try another time, more boroughs or a higher budget.";
-  }
-  const notes = Object.entries(data.unserved_members || {}).map(
-    ([who, why]) => `No card for ${who}: ${why}.`,
-  );
-  if (data.deck.length < 10) {
-    const place = data.deck.length === 1 ? "place" : "places";
-    notes.unshift(
-      `Only ${data.deck.length} ${place} fit everyone's limits at that time. ` +
-        "A different time, another borough or a higher budget would give more options.",
-    );
-  }
-  return notes.join(" ");
+function ErrorText({ children }) {
+  return children ? <p className="error" role="alert">{children}</p> : null;
 }
 
-function fieldLabel(key) {
-  return FIELD_LABELS[key] || "";
-}
-
-function Check({ name, value, label, checked, onChange }) {
-  return (
-    <label className="check">
-      <input type="checkbox" name={name} value={value} checked={checked} onChange={onChange} />
-      {" "}
-      {label}
-    </label>
-  );
-}
-
-function MemberFields({ index, member, options, onChange }) {
-  function patch(partial) {
-    onChange(index, partial);
-  }
-
-  return (
-    <fieldset className="member">
-      <legend>{member.name.trim() || `Person ${index + 1}`}</legend>
-      <div className="row">
-        <label>
-          Name <input name="name" maxLength={40} required value={member.name} onChange={(event) => patch({ name: event.target.value })} />
-        </label>
-        <label>
-          Max spend per person
-          <select name="max_price" value={member.max_price} onChange={(event) => patch({ max_price: Number(event.target.value) })}>
-            {options.prices.map((price) => (
-              <option key={price.value} value={price.value}>{price.label}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="sub">Activities</div>
-      <div className="choices categories">
-        {options.categories.map((category) => (
-          <Check
-            key={category}
-            name="categories"
-            value={category}
-            label={category}
-            checked={member.categories.includes(category)}
-            onChange={(event) => patch({
-              categories: withToggled(options.categories, member.categories, category, event.target.checked),
-            })}
-          />
-        ))}
-      </div>
-      <div className="sub">Extras (optional)</div>
-      <div className="choices toggles">
-        {options.toggles.map((toggle) => (
-          <Check
-            key={toggle.id}
-            name="toggles"
-            value={toggle.id}
-            label={toggle.label}
-            checked={member.toggles.includes(toggle.id)}
-            onChange={(event) => patch({
-              toggles: withToggled(options.toggles.map((item) => item.id), member.toggles, toggle.id, event.target.checked),
-            })}
-          />
-        ))}
-      </div>
-      <label className="check">
-        <input
-          type="checkbox"
-          name="needs_wheelchair"
-          checked={member.needs_wheelchair}
-          onChange={(event) => patch({ needs_wheelchair: event.target.checked })}
-        />
-        {" "}
-        Needs a wheelchair-accessible entrance
-      </label>
-    </fieldset>
-  );
-}
-
-function PlaceCard({ card, index }) {
-  const fields = Object.entries(card.fields).filter(([key]) => key !== "summary" && key !== "tags");
-  const tags = card.fields.tags || [];
-  return (
-    <li className="card">
-      <div className="card-top">
-        <p className="category">{card.category}</p>
-        <span className="rank">{String(index + 1).padStart(2, "0")}</span>
-      </div>
-      <h3>
-        {card.maps_uri ? (
-          <a href={card.maps_uri} target="_blank" rel="noreferrer">{card.name}</a>
-        ) : card.name}
-      </h3>
-      <dl className="facts">
-        {fields.map(([key, value]) => (
-          <div key={key}>
-            {fieldLabel(key) && <dt>{fieldLabel(key)}</dt>}
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {tags.length > 0 && (
-        <p className="tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</p>
-      )}
-      {card.fields.summary && <p className="summary">{card.fields.summary}</p>}
-      <p className="for">
-        {card.for.length ? `Good for ${card.for.join(", ")}` : "A shared pick for the group"}
-      </p>
-    </li>
-  );
-}
-
+// -- app shell ---------------------------------------------------------------------------------------
 export default function App() {
+  const [token, setTok] = useState(getToken());
+  const [me, setMe] = useState(null);
+  const [error, setError] = useState("");
   const [options, setOptions] = useState(null);
-  const [groupSize, setGroupSize] = useState(3);
-  const [when, setWhen] = useState(nextFridayEvening);
-  const [boroughs, setBoroughs] = useState([]);
-  const [members, setMembers] = useState([]);
-  const [message, setMessage] = useState("");
-  const [showResults, setShowResults] = useState(false);
-  const [result, setResult] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
-  const resultsRef = useRef(null);
-  const groupSizeRef = useRef(groupSize);
+  const pendingCode = useMemo(joinCodeFromUrl, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    (async () => {
-      try {
-        const response = await fetch("/api/options", { signal: controller.signal });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not load the form.");
-        const size = groupSizeRef.current;
-        setOptions(data);
-        setBoroughs(data.boroughs.includes("Manhattan") ? ["Manhattan"] : []);
-        setMembers(Array.from({ length: size }, (_, index) => blankMember(index)));
-      } catch (error) {
-        if (error.name === "AbortError") return;
-        setMessage(error.message);
-      }
-    })();
-    return () => controller.abort();
+    api("GET", "/api/options").then(setOptions).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    if (result) resultsRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [result]);
-
-  function changeGroupSize(event) {
-    const size = Number(event.target.value);
-    groupSizeRef.current = size;
-    setGroupSize(size);
-    setMembers((current) => {
-      if (current.length === 0 || current.length >= size) return current;
-      const added = Array.from({ length: size - current.length }, (_, index) => blankMember(current.length + index));
-      return [...current, ...added];
-    });
-  }
-
-  function changeMember(index, partial) {
-    setMembers((current) => current.map((member, i) => (i === index ? { ...member, ...partial } : member)));
-  }
-
-  async function onSubmit(event) {
-    event.preventDefault();
-    setSubmitting(true);
-    setMessage("");
-    const visible = members.slice(0, groupSize);
+  const loadMe = useCallback(async () => {
+    if (!getToken()) return;
     try {
-      const response = await fetch("/api/recommend", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          room: { boroughs, group_size: groupSize, when },
-          members: visible.map((member) => ({
-            name: member.name,
-            max_price: member.max_price,
-            categories: member.categories,
-            toggles: member.toggles,
-            needs_wheelchair: member.needs_wheelchair,
-          })),
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Something went wrong.");
-      setResult(data);
-      setShowResults(data.deck.length > 0);
-      setMessage(deckNotes(data));
-    } catch (error) {
-      setShowResults(false);
-      setMessage(error.message);
+      setMe(await api("GET", "/api/session/me"));
+      setError("");
+    } catch (e) {
+      if (e.status === 401) {
+        clearToken();
+        setTok(null);
+        setMe(null);
+      } else {
+        setError(e.message);
+      }
+    }
+  }, []);
+
+  useEffect(() => { loadMe(); }, [token, loadMe]);
+
+  const signOut = () => {
+    clearToken();
+    setTok(null);
+    setMe(null);
+  };
+
+  const exitRoom = () => {
+    if (window.location.pathname !== "/") window.history.replaceState(null, "", "/");
+    loadMe();
+  };
+
+  let screen;
+  if (!token) {
+    screen = <Welcome onClaimed={(t) => { setToken(t); setTok(t); }} />;
+  } else if (!me) {
+    screen = error ? <div className="panel"><ErrorText>{error}</ErrorText>
+      <button className="btn" onClick={loadMe}>Try again</button></div> : <Loading />;
+  } else if (me.active_room) {
+    screen = <Room code={me.active_room} options={options} onExit={exitRoom} onSessionLost={signOut} />;
+  } else {
+    screen = <Home me={me} initialCode={pendingCode} onEntered={loadMe} onSignOut={signOut} />;
+  }
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <Logo />
+        {me && <span className="whoami">@{me.display_name}</span>}
+      </header>
+      <main>{screen}</main>
+    </div>
+  );
+}
+
+function Loading({ label = "Loading…" }) {
+  return <div className="loading"><span className="spinner" aria-hidden="true" />{label}</div>;
+}
+
+// -- username ----------------------------------------------------------------------------------------
+function Welcome({ onClaimed }) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api("POST", "/api/session/claim", { username: name });
+      onClaimed(res.token);
+    } catch (err) {
+      setError(err.message);
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
-  const limits = result?.room_limits;
-  const visibleMembers = members.slice(0, groupSize);
+  return (
+    <section className="hero">
+      <p className="kicker">Group plans, decided together</p>
+      <h1>Swipe until your whole crew says <em>yes</em>.</h1>
+      <p className="lede">Make a room, share the code, and vote on NYC spots together. The first place
+        3 out of 4 of you love wins.</p>
+      <form className="panel" onSubmit={submit}>
+        <label htmlFor="username" className="label">Pick a username</label>
+        <input id="username" className="input input-big" value={name} autoFocus autoComplete="off"
+               maxLength={20} placeholder="e.g. sam_k" onChange={(e) => setName(e.target.value)} />
+        <p className="hint">3–20 letters, numbers, _ or -. It's yours while you're active and for 2 hours after.
+          SideQuest learns what you like under this name.</p>
+        <ErrorText>{error}</ErrorText>
+        <button className="btn btn-primary btn-block" disabled={busy || name.trim().length < 3}>
+          {busy ? "Checking…" : "Let's go"}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+// -- create / join -----------------------------------------------------------------------------------
+function Home({ me, initialCode, onEntered, onSignOut }) {
+  const [code, setCode] = useState(initialCode);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
+  async function create() {
+    setBusy("create");
+    setError("");
+    try {
+      await api("POST", "/api/rooms");
+      onEntered();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function join(e) {
+    e.preventDefault();
+    setBusy("join");
+    setError("");
+    try {
+      await api("POST", "/api/rooms/join", { code });
+      onEntered();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
 
   return (
-    <main>
-      <header className="hero">
-        <p className="kicker">New York, together</p>
-        <h1>Side Quest</h1>
-        <p className="lede">Set up the outing, add what each person wants, and get one deck of places that fits the whole group.</p>
-      </header>
-
-      <form id="plan-form" onSubmit={onSubmit}>
-        <section>
-          <h2>The outing</h2>
-          <fieldset>
-            <legend>Borough(s)</legend>
-            <div id="boroughs" className="choices">
-              {options?.boroughs.map((borough) => (
-                <Check
-                  key={borough}
-                  name="boroughs"
-                  value={borough}
-                  label={borough}
-                  checked={boroughs.includes(borough)}
-                  onChange={(event) => setBoroughs(withToggled(options.boroughs, boroughs, borough, event.target.checked))}
-                />
-              ))}
-            </div>
-          </fieldset>
-          <div className="row">
-            <label>
-              How many people
-              <select name="group_size" id="group-size" value={groupSize} onChange={changeGroupSize}>
-                {[2, 3, 4, 5].map((size) => (
-                  <option key={size} value={size}>{size}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              When <input type="datetime-local" name="when" id="when" required value={when} onChange={(event) => setWhen(event.target.value)} />
-            </label>
-          </div>
-        </section>
-
-        <section>
-          <h2>Each person</h2>
-          <p className="note">Budgets use Google's price levels ($ to $$$$) and count as a hard limit: the deck never goes above the lowest one.</p>
-          <div id="members">
-            {options && visibleMembers.map((member, index) => (
-              <MemberFields key={index} index={index} member={member} options={options} onChange={changeMember} />
-            ))}
-          </div>
-        </section>
-
-        <button type="submit" disabled={submitting}>Show our deck</button>
+    <section className="stack">
+      <div>
+        <p className="kicker">Hey @{me.display_name}</p>
+        <h1 className="h1-small">Where are we going?</h1>
+      </div>
+      <form className="panel" onSubmit={join}>
+        <label htmlFor="code" className="label">Join with a code</label>
+        <div className="row">
+          <input id="code" className="input input-code" value={code} maxLength={8} autoComplete="off"
+                 placeholder="K7P2QX" onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          <button className="btn btn-primary" disabled={busy !== "" || code.replace(/[^A-Z0-9]/g, "").length < 6}>
+            {busy === "join" ? "Joining…" : "Join"}
+          </button>
+        </div>
       </form>
+      <div className="divider"><span>or</span></div>
+      <button className="btn btn-secondary btn-block" onClick={create} disabled={busy !== ""}>
+        {busy === "create" ? "Creating…" : "Create a new room"}
+      </button>
+      <ErrorText>{error}</ErrorText>
+      <button className="link" onClick={onSignOut}>Not @{me.display_name}? Use a different name</button>
+    </section>
+  );
+}
 
-      <p id="message" className="message" hidden={!message}>{message}</p>
+// -- room ----------------------------------------------------------------------------------------------
+function Room({ code, options, onExit, onSessionLost }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState("");
+  const timer = useRef(null);
 
-      <section id="results" hidden={!showResults} ref={resultsRef}>
-        <h2>Your deck</h2>
-        <p id="limits" className="note">
-          {limits && (
-            `${limits.boroughs.join(", ")} · ${limits.when} · up to ${limits.max_price}` +
-            (limits.wheelchair_access ? " · wheelchair accessible" : "")
-          )}
+  const refresh = useCallback(async () => {
+    try {
+      const s = await api("GET", `/api/rooms/${code}`);
+      setState(s);
+      setError("");
+      return s;
+    } catch (e) {
+      if (e.status === 401) onSessionLost();
+      else if (e.status === 403 || e.status === 404) onExit();
+      else setError(e.message);
+      return null;
+    }
+  }, [code, onExit, onSessionLost]);
+
+  const status = state?.status;
+  useEffect(() => { window.scrollTo(0, 0); }, [status]);
+
+  useEffect(() => {
+    let alive = true;
+    const loop = async () => {
+      await refresh();
+      if (alive) timer.current = setTimeout(loop, POLL_MS);
+    };
+    loop();
+    return () => {
+      alive = false;
+      clearTimeout(timer.current);
+    };
+  }, [refresh]);
+
+  async function leave() {
+    try {
+      await api("POST", `/api/rooms/${code}/leave`);
+    } catch {
+      /* leaving is best effort */
+    }
+    onExit();
+  }
+
+  if (!state) return error ? <div className="panel"><ErrorText>{error}</ErrorText></div> : <Loading label="Opening room…" />;
+
+  const common = { state, code, refresh, leave, options };
+  return (
+    <>
+      {error && <p className="banner">Connection trouble: {error} Retrying…</p>}
+      {state.status === "lobby" && <Lobby {...common} />}
+      {state.status === "voting" && <Voting {...common} />}
+      {state.status === "matched" && <Matched {...common} />}
+      {state.status === "no_match" && <NoMatch {...common} />}
+      {state.status === "closed" && (
+        <div className="panel center">
+          <h2>This room was closed</h2>
+          <p className="muted">The host closed it before voting started.</p>
+          <button className="btn btn-primary" onClick={leave}>Back home</button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function RoomHeader({ state, code }) {
+  const [copied, setCopied] = useState(false);
+  const link = `${window.location.origin}/join/${code}`;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      window.prompt("Copy this link", link);
+    }
+  }
+  return (
+    <div className="room-header">
+      <div>
+        <p className="kicker">Room code</p>
+        <p className="room-code">{code}</p>
+      </div>
+      {!state.started && (
+        <button className="btn btn-ghost btn-small" onClick={copy}>{copied ? "Link copied ✓" : "Copy invite link"}</button>
+      )}
+    </div>
+  );
+}
+
+// -- lobby ---------------------------------------------------------------------------------------------
+function Lobby({ state, code, refresh, leave, options }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isHost = state.is_creator;
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("POST", `/api/rooms/${code}/start`);
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="stack">
+      <RoomHeader state={state} code={code} />
+      {state.started && (
+        <p className="banner banner-info">Revising: change what you need, then get ready again. Places you've
+          already seen won't come back.</p>
+      )}
+      <Members state={state} />
+      <Settings state={state} code={code} refresh={refresh} options={options} />
+      <MyIntake state={state} code={code} refresh={refresh} options={options} />
+      <div className="panel">
+        <p className="muted small">
+          {state.cohort_size} {state.cohort_size === 1 ? "person" : "people"} · a place wins when{" "}
+          <strong>{state.required_yes} of {state.cohort_size}</strong> say yes (75%).
         </p>
-        <ol id="deck" className="deck">
-          {result?.deck.map((card, index) => <PlaceCard key={card.id} card={card} index={index} />)}
-        </ol>
+        {isHost ? (
+          <>
+            {state.start_blockers?.length > 0 && (
+              <ul className="blockers">{state.start_blockers.map((b) => <li key={b}>{b}</li>)}</ul>
+            )}
+            <ErrorText>{error}</ErrorText>
+            <button className="btn btn-primary btn-block" onClick={start}
+                    disabled={busy || state.start_blockers?.length > 0}>
+              {busy ? "Dealing cards…" : state.started ? "Restart voting" : "Start voting"}
+            </button>
+          </>
+        ) : (
+          <p className="waiting">Waiting for the host to start…</p>
+        )}
+      </div>
+      <button className="link" onClick={leave}>{isHost && !state.started ? "Close room" : "Leave room"}</button>
+    </section>
+  );
+}
+
+function Members({ state }) {
+  return (
+    <div className="panel">
+      <h3 className="panel-title">Who's in</h3>
+      <ul className="members">
+        {state.members.map((m) => (
+          <li key={m.display_name} className={m.ready ? "member ready" : "member"}>
+            <span className="avatar">{m.display_name.slice(0, 1).toUpperCase()}</span>
+            <span className="member-name">
+              {m.display_name}{m.is_me && " (you)"}{m.is_creator && <span className="tag">host</span>}
+            </span>
+            <span className="member-status">{m.ready ? "Ready ✓" : "Not ready"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Settings({ state, code, refresh, options }) {
+  const [error, setError] = useState("");
+  const { settings } = state;
+  if (!state.is_creator) {
+    return (
+      <div className="panel">
+        <h3 className="panel-title">Where & when</h3>
+        <p className="setting-readout">
+          {settings.borough ? `📍 ${settings.borough}` : "Host hasn't picked a borough yet"}
+          {settings.date && ` · 📅 ${prettyDate(settings.date)}`}
+        </p>
+      </div>
+    );
+  }
+  async function save(patch) {
+    setError("");
+    try {
+      await api("PUT", `/api/rooms/${code}/settings`, {
+        borough: settings.borough, date: settings.date || settings.today, ...patch,
+      });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  return (
+    <div className="panel">
+      <h3 className="panel-title">Where & when <span className="tag">host</span></h3>
+      <p className="label">Borough</p>
+      <div className="chip-row" role="radiogroup" aria-label="Borough">
+        {(options?.boroughs || []).map((b) => (
+          <button key={b} type="button" role="radio" aria-checked={settings.borough === b}
+                  className={settings.borough === b ? "pick on" : "pick"}
+                  onClick={() => save({ borough: b })}>{b}</button>
+        ))}
+      </div>
+      <label className="label" htmlFor="date">Date</label>
+      <input id="date" type="date" className="input" value={settings.date || ""} min={settings.today}
+             max={settings.max_date} disabled={!settings.borough}
+             onChange={(e) => e.target.value && save({ date: e.target.value })} />
+      {!settings.borough && <p className="hint">Pick a borough first.</p>}
+      <ErrorText>{error}</ErrorText>
+    </div>
+  );
+}
+
+const PRICE_LABELS = ["Free", "$", "$$", "$$$", "Any"];
+
+function MyIntake({ state, code, refresh, options }) {
+  const mine = state.my_intake || {};
+  const [draft, setDraft] = useState(() => fromServer(mine));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  function fromServer(m) {
+    return {
+      windows: m.windows?.length ? m.windows : [{ start: "18:00", end: "22:00" }],
+      needs_wheelchair: m.needs_wheelchair ?? null,
+      form: m.form || { categories: null, max_price: null, toggles: null },
+    };
+  }
+
+  async function submit(ready) {
+    setBusy(true);
+    setError("");
+    try {
+      await api("PUT", `/api/rooms/${code}/me/intake`, { ...draft, ready });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function edit() {
+    setDraft(fromServer(mine));
+    await submit(false);
+  }
+
+  if (mine.ready) {
+    return (
+      <div className="panel panel-ready">
+        <h3 className="panel-title">You're ready ✓</h3>
+        <p className="setting-readout">
+          🕒 {mine.windows.map((w) => `${w.start}–${w.end}`).join(", ")} ·{" "}
+          {mine.needs_wheelchair ? "♿ wheelchair access needed" : "no access needs"}
+        </p>
+        <button className="btn btn-ghost btn-small" onClick={edit} disabled={busy}>Edit my answers</button>
+      </div>
+    );
+  }
+
+  const setWindow = (i, key, value) =>
+    setDraft((d) => ({ ...d, windows: d.windows.map((w, j) => (j === i ? { ...w, [key]: value } : w)) }));
+  const setForm = (key, value) => setDraft((d) => ({ ...d, form: { ...d.form, [key]: value } }));
+  const toggleIn = (key, value) => {
+    const cur = draft.form[key] || [];
+    const next = cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value];
+    setForm(key, next.length ? next : null);
+  };
+
+  return (
+    <div className="panel">
+      <h3 className="panel-title">Your answers</h3>
+      <p className="label">When are you free{state.settings.date ? ` on ${prettyDate(state.settings.date)}` : ""}?</p>
+      {draft.windows.map((w, i) => (
+        <div className="row window-row" key={i}>
+          <input type="time" className="input" aria-label={`Window ${i + 1} start`} value={w.start}
+                 onChange={(e) => setWindow(i, "start", e.target.value)} />
+          <span className="muted">to</span>
+          <input type="time" className="input" aria-label={`Window ${i + 1} end`} value={w.end}
+                 onChange={(e) => setWindow(i, "end", e.target.value)} />
+          {draft.windows.length > 1 && (
+            <button type="button" className="icon-btn" aria-label="Remove window"
+                    onClick={() => setDraft((d) => ({ ...d, windows: d.windows.filter((_, j) => j !== i) }))}>✕</button>
+          )}
+        </div>
+      ))}
+      {draft.windows.length < 4 && (
+        <button type="button" className="link" onClick={() => setDraft((d) => ({
+          ...d, windows: [...d.windows, { start: "12:00", end: "14:00" }] }))}>+ Add another time</button>
+      )}
+
+      <p className="label">Do you need wheelchair access?</p>
+      <div className="chip-row" role="radiogroup" aria-label="Wheelchair access">
+        {[[true, "Yes"], [false, "No"]].map(([v, label]) => (
+          <button key={label} type="button" role="radio" aria-checked={draft.needs_wheelchair === v}
+                  className={draft.needs_wheelchair === v ? "pick on" : "pick"}
+                  onClick={() => setDraft((d) => ({ ...d, needs_wheelchair: v }))}>{label}</button>
+        ))}
+      </div>
+      {draft.needs_wheelchair && <p className="hint">We'll only show places with a confirmed accessible entrance.</p>}
+
+      <details className="form-optional">
+        <summary>Quick survey (optional — helps our research, doesn't change your cards)</summary>
+        <p className="label">What are you into?</p>
+        <div className="chip-row">
+          {(options?.categories || []).map((c) => (
+            <button key={c} type="button" className={draft.form.categories?.includes(c) ? "pick on" : "pick"}
+                    aria-pressed={!!draft.form.categories?.includes(c)} onClick={() => toggleIn("categories", c)}>{c}</button>
+          ))}
+        </div>
+        <p className="label">Max price</p>
+        <div className="chip-row">
+          {PRICE_LABELS.map((label, v) => (
+            <button key={label} type="button" className={draft.form.max_price === v ? "pick on" : "pick"}
+                    aria-pressed={draft.form.max_price === v}
+                    onClick={() => setForm("max_price", draft.form.max_price === v ? null : v)}>{label}</button>
+          ))}
+        </div>
+        <p className="label">Extras</p>
+        <div className="chip-row">
+          {(options?.toggles || []).map((t) => (
+            <button key={t.id} type="button" className={draft.form.toggles?.includes(t.id) ? "pick on" : "pick"}
+                    aria-pressed={!!draft.form.toggles?.includes(t.id)} onClick={() => toggleIn("toggles", t.id)}>{t.label}</button>
+          ))}
+        </div>
+        <p className="hint">Leave anything blank for "prefer not to say".</p>
+      </details>
+
+      <ErrorText>{error}</ErrorText>
+      <button className="btn btn-primary btn-block" onClick={() => submit(true)}
+              disabled={busy || draft.needs_wheelchair === null}>
+        {busy ? "Saving…" : "I'm ready"}
+      </button>
+    </div>
+  );
+}
+
+// -- voting --------------------------------------------------------------------------------------------
+function useCountdown(seconds, key) {
+  const [left, setLeft] = useState(seconds ?? 0);
+  const base = useRef({ at: Date.now(), seconds: seconds ?? 0 });
+  useEffect(() => {
+    base.current = { at: Date.now(), seconds: seconds ?? 0 };
+    setLeft(seconds ?? 0);
+  }, [seconds, key]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const elapsed = (Date.now() - base.current.at) / 1000;
+      setLeft(Math.max(0, base.current.seconds - elapsed));
+    }, 200);
+    return () => clearInterval(id);
+  }, []);
+  return left;
+}
+
+function Voting({ state, code, refresh, leave }) {
+  const round = state.round || {};
+  const cardKey = `${round.id}:${round.position}`;
+  const left = useCountdown(round.seconds_left, cardKey);
+  const [myVote, setMyVote] = useState(null);
+  const [error, setError] = useState("");
+  const [drag, setDrag] = useState(0);
+  const dragStart = useRef(null);
+  const sent = useRef("");
+
+  useEffect(() => { setMyVote(round.my_vote ?? null); setError(""); setDrag(0); }, [cardKey, round.my_vote]);
+  useEffect(() => { if (round.status === "open" && left <= 0) refresh(); }, [left <= 0]); // eslint-disable-line
+
+  const canVote = state.me.in_cohort && round.status === "open" && myVote === null;
+
+  const cast = useCallback(async (vote) => {
+    if (!canVote || sent.current === cardKey) return;
+    sent.current = cardKey;
+    setMyVote(vote);
+    try {
+      await api("POST", `/api/rooms/${code}/vote`, { round_id: round.id, position: round.position, vote });
+    } catch (e) {
+      if (e.status !== 409) {
+        setError(e.message);
+        setMyVote(null);
+        sent.current = "";
+      }
+    }
+    refresh();
+  }, [canVote, cardKey, code, round.id, round.position, refresh]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.target.closest?.("input, textarea")) return;
+      if (e.key === "ArrowRight" || e.key.toLowerCase() === "y") cast(true);
+      if (e.key === "ArrowLeft" || e.key.toLowerCase() === "n") cast(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cast]);
+
+  if (round.status !== "open") {
+    return (
+      <section className="stack center">
+        <div className="dealing"><span /><span /><span /></div>
+        <h2>Dealing round {round.round_no || 1}…</h2>
+        <p className="muted">Picking 8 spots for your group.</p>
+        {state.model_error && <p className="banner">Having trouble getting cards. Retrying automatically…</p>}
       </section>
-    </main>
+    );
+  }
+
+  const pct = Math.max(0, Math.min(1, left / state.card_seconds));
+  const onDown = (e) => {
+    if (!canVote || e.button > 0) return;
+    dragStart.current = e.clientX;
+    e.currentTarget.setPointerCapture?.(e.pointerId);   // keep the swipe until release, even off the card
+  };
+  const onMove = (e) => { if (dragStart.current !== null) setDrag(e.clientX - dragStart.current); };
+  const onUp = () => {
+    if (dragStart.current === null) return;
+    dragStart.current = null;
+    if (drag > 110) cast(true);
+    else if (drag < -110) cast(false);
+    setDrag(0);
+  };
+
+  return (
+    <section className="voting">
+      <div className="vote-top">
+        <span>Round {round.round_in_block} of {state.max_rounds}</span>
+        <span>Card {round.position + 1} of {round.deck_length}</span>
+      </div>
+      <div className="timer" aria-label={`${Math.ceil(left)} seconds left`}>
+        <div className={left < 8 ? "timer-fill urgent" : "timer-fill"} style={{ width: `${pct * 100}%` }} />
+      </div>
+      <div className="card-stage">
+        <div className={`swipe ${drag > 60 ? "lean-yes" : drag < -60 ? "lean-no" : ""} ${myVote === true ? "voted-yes" : myVote === false ? "voted-no" : ""}`}
+             style={{ transform: `translateX(${drag}px) rotate(${drag / 22}deg)` }}
+             onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
+             onPointerCancel={() => { dragStart.current = null; setDrag(0); }} key={cardKey}>
+          <span className="stamp stamp-yes">YES</span>
+          <span className="stamp stamp-no">NOPE</span>
+          <ActivityCard card={round.card} />
+        </div>
+      </div>
+      <p className="vote-status">
+        <strong>{round.voted_count} of {state.cohort_size}</strong> voted · {state.required_yes} yes needed ·{" "}
+        {Math.ceil(left)}s
+      </p>
+      <ErrorText>{error}</ErrorText>
+      {!state.me.in_cohort ? (
+        <p className="banner banner-info">You joined after voting started, so you're watching this round.</p>
+      ) : myVote !== null ? (
+        <p className="waiting">You said <strong>{myVote ? "yes" : "no"}</strong>. Waiting for the others…</p>
+      ) : (
+        <div className="vote-buttons">
+          <button className="vote-btn no" onClick={() => cast(false)} aria-label="No">✕<span>Nope</span></button>
+          <button className="vote-btn yes" onClick={() => cast(true)} aria-label="Yes">♥<span>Yes</span></button>
+        </div>
+      )}
+      <p className="hint center">Swipe, tap, or use ← / → keys. Your vote is private and final.</p>
+      <button className="link center" onClick={leave}>Leave room</button>
+    </section>
+  );
+}
+
+// -- results -------------------------------------------------------------------------------------------
+function Matched({ state, leave }) {
+  const m = state.match;
+  return (
+    <section className="stack match">
+      <div className="confetti" aria-hidden="true">{Array.from({ length: 18 }, (_, i) => <i key={i} />)}</div>
+      <p className="kicker center">It's a match</p>
+      <h1 className="h1-small center">You're going to {m?.card?.name}!</h1>
+      <p className="approved center">{m?.yes_count} of {m?.cohort_size} approved</p>
+      {state.window && <p className="muted center">{state.window.date} · from {state.window.start}</p>}
+      <ActivityCard card={m?.card}><MapsLink card={m?.card} /></ActivityCard>
+      <button className="btn btn-primary btn-block" onClick={leave}>Done — plan another</button>
+    </section>
+  );
+}
+
+function NoMatch({ state, code, refresh, leave }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  async function go(action) {
+    setBusy(action);
+    setError("");
+    try {
+      await api("POST", `/api/rooms/${code}/continue`, { action });
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  }
+  return (
+    <section className="stack center">
+      <CategoryArt category={null} small />
+      <h2>No match yet</h2>
+      <p className="muted">{state.no_match?.message}</p>
+      {state.is_creator ? (
+        <div className="stack">
+          {state.no_match?.can_keep_going && (
+            <button className="btn btn-primary btn-block" onClick={() => go("keep_going")} disabled={!!busy}>
+              {busy === "keep_going" ? "Dealing…" : `Keep going (${state.max_rounds} more rounds)`}
+            </button>
+          )}
+          <button className="btn btn-secondary btn-block" onClick={() => go("revise")} disabled={!!busy}>
+            Change borough or times
+          </button>
+          <ErrorText>{error}</ErrorText>
+        </div>
+      ) : (
+        <p className="waiting">Waiting for the host to keep going or change the plan…</p>
+      )}
+      <button className="link" onClick={leave}>Leave room</button>
+    </section>
   );
 }
