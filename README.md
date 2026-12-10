@@ -99,6 +99,8 @@ keystrokes or background polling requests.
 Local setup (once): start a Postgres for the room tables, then add `APP_DATABASE_URL`,
 `RECOMMENDER_BASE_URL`, `RECOMMENDER_SERVICE_TOKEN` and `MODEL_USER_PREFIX=dev-` to `.env`
 (see `.env.example`). The tables are created on start.
+On Railway, set `RECOMMENDER_BASE_URL` to the recommender's `https://` public URL; the client upgrades
+Railway public `http://*.up.railway.app` URLs automatically so redirects cannot change API methods.
 
 ```bash
 docker run -d --name sidequest-pg -e POSTGRES_PASSWORD=<pick one> -e POSTGRES_DB=sidequest -p 127.0.0.1:55433:5432 postgres:16

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from urllib.parse import urlsplit, urlunsplit
 import urllib.error
 import urllib.request
 
@@ -25,7 +26,13 @@ class ModelServiceError(RuntimeError):
 class ModelClient:
     def __init__(self, base_url: str | None = None, token: str | None = None, user_prefix: str | None = None,
                  timeout: float = 15.0):
-        self.base_url = (base_url or os.environ.get("RECOMMENDER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        configured_url = base_url or os.environ.get("RECOMMENDER_BASE_URL") or DEFAULT_BASE_URL
+        parsed_url = urlsplit(configured_url)
+        if parsed_url.scheme == "http" and (parsed_url.hostname or "").endswith(".up.railway.app"):
+            # Railway's public domains redirect HTTP to HTTPS with 301; urllib follows that
+            # redirect by changing POST/PUT into GET, which breaks the internal API requests.
+            configured_url = urlunsplit(parsed_url._replace(scheme="https"))
+        self.base_url = configured_url.rstrip("/")
         self.token = token if token is not None else os.environ.get("RECOMMENDER_SERVICE_TOKEN", "")
         self.user_prefix = user_prefix if user_prefix is not None else os.environ.get("MODEL_USER_PREFIX", "")
         self.timeout = timeout
