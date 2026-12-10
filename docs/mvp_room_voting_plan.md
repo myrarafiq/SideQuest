@@ -35,12 +35,11 @@ votes so it can be evaluated later.
 | `SideQuest-ML/models/places_kmeans_v1/` | Offline K-means fitting/evaluation and old form-driven group ranking. | Reference for catalog features and historical results, not the new voting engine. |
 | `sq_form_embed/group_recommender_pipeline.py` | Per-person logistic model, simulated voting, hard filters, random comparison and metrics. | Research reference and future model interface; its simulated user vectors are not production user profiles. |
 
-The catalog paths and feature contracts differ. SideQuest v1 describes 46,195
-places and uses a 21-feature schema of 12 categories, price, and 8 vibes. The
-recent experiment uses 47,077 activities and a different 21-feature schema of
-13 category/attribute values plus 8 PCA aspects. Equal vector length does not
-mean equal feature meaning. Before using the experimental scorer against the
-SideQuest catalog, create and validate an explicit item-ID/feature adapter.
+The API now has an explicit adapter to the experiment's real item vectors.
+The shared experiment cache contains 47,077 items: 46,195 place IDs match the
+live `places_catalog` rows and 882 event IDs are absent from that table. The
+production API uses the experiment's 13 category/attribute values plus 8 PCA
+aspects, standardized and L2-normalized by the same full-catalog transform.
 
 ## 3. Proposed user flow
 
@@ -119,79 +118,54 @@ hard constraints, return a clear empty state rather than relaxing a limit.
 
 ## 5. Model integration plan
 
-### MVP live ranking
+The experiment is the production model specification. Its reported results
+used real activity features but synthetic people, 80 simulated warm-up votes
+per person, and online updates. Production keeps the item vectors and model
+math, but real people start with no learned history. Therefore those headline
+rates do not estimate cold-start app performance.
 
-The learned model's reported **52.4% unanimous vs. 4.9% random** result came
-from synthetic preferences generated from the same kind of 21D activity
-features the logistic model uses. It is not a real-user result, and its
-individual embeddings belong to simulated IDs. The 80 simulated training
-votes/person, logistic `C=3`, and online learning rate `0.08` are not validated
-production settings.
+- Each activity uses the same 21D experiment vector: 13 category/attribute
+  values plus 8 PCA aspects derived from structured and text features. The
+  feature cache preprocessing is versioned and included with the API.
+- Each person has a separate 21D logistic coefficient vector and bias. A new
+  user starts at zero; no synthetic preferences are imported and no group
+  vector is created.
+- After a deck, replay that person's explicit votes with the experiment's
+  eight logistic-SGD steps, learning rate 0.08, and L2 decay 0.01. Unseen or
+  pending activities are never treated as No. Votes from other people do not
+  update this profile.
+- Rank using the experiment's product of the members' individual Yes
+  probabilities (the unanimity objective). The app's 75% Yes rule remains the
+  stopping rule and is evaluated by Flask after each activity vote.
+- With all users at zero, every activity has the same preference score. The
+  first deck uses a request-seeded random tie order to collect real feedback;
+  later decks use the updated individual vectors.
+- The form remains logging-only. Borough, hours/availability, wheelchair
+  accessibility, and other required feasibility rules are applied by Flask
+  before the eligible activity IDs are sent to the model service. Price is
+  never a hard cutoff.
 
-The new FastAPI service now has a real-catalog feature cache, per-person
-profile storage design, an internal ranking endpoint, and a feedback endpoint.
-It uses the current app's 21D content representation, not the synthetic
-experiment's 13+8 representation. Therefore:
+The username remains the temporary model key. Since guest usernames are not
+verified identities, a later claimant could inherit a profile; move to an
+opaque stable identity when authentication is added.
 
-- Do not ship the synthetic vectors or call the reported score a production
-  prediction.
-- Do not feed the logging-only form fields into the live scorer.
-- New users start with a neutral zero vector marked `cold_start`; that vector
-  is stored per user but never used as a learned preference. If any group
-  member is cold-start, the service uses a transparent catalog-quality plus
-  category-diversity fallback for the group.
-- After at least 20 explicit exposures per person with both Yes and No labels
-  (a tentative, configurable threshold), the service refits that person's
-  logistic model and can use the learned group scorer when every member is
-  trained. Treat this as a monitored pilot policy, not a validated model claim.
-- The app's normalized username is the temporary `user_id`. Because usernames
-  are not authenticated, a later claimant could inherit the old profile; keep
-  this limitation visible and migrate to a durable opaque identity when the
-  product adds authentication.
+### Feedback and evaluation
 
-### Correct group objective for 75%
-
-The previous experiment ranked by the product \(\prod_u p_{u,j}\), which is
-the probability all members accept activity \(j\). That aligns with unanimity,
-not the new 75% rule. The FastAPI individual model keeps each member's
-probability separate and ranks by the probability of reaching the configured
-threshold:
-
-\[
-S(j)=P\!\left(\sum_{u=1}^{N}Y_{u,j}\ge k\right),
-\quad Y_{u,j}\sim\operatorname{Bernoulli}(p_{u,j}),
-\quad k=\lceil qN\rceil.
-\]
-
-This is a Poisson-binomial tail probability under conditional independence.
-The FastAPI scorer computes it with a small dynamic program for the group size,
-rather than using the unanimity product when `k < N`. No shared preference
-embedding is introduced. The form answers remain log-only; model learning uses
-actual per-person votes and the logged exposure context.
-
-### Real feedback to collect
-
-Persist at least:
-
-- participant pseudonymous key, room, round, and cohort version;
-- form payload and form-schema version (separate from hard constraints);
-- exact eligible candidate IDs, displayed candidate IDs and rank/order;
-- Yes/No vote per participant/activity, timestamp, and whether it was pending;
-- threshold, resulting Yes count, match/no-match, and selected item;
-- later, optional “did you go?” and satisfaction feedback.
-
-An unseen activity is not a No. A group outcome is not an individual label.
-Keep form data as logging data until a later experiment compares ranking with
-and without it on real held-out trips. Never import synthetic experiment
-vectors as real user history.
+Persist the pseudonymous participant key, room/round, feature version, exact
+eligible and displayed IDs, rank/order, explicit Yes/No votes, timestamps,
+threshold, match/no-match, and selected item. Keep the app's vote table
+canonical and use an outbox/retry when forwarding feedback to FastAPI. A group
+outcome is not an individual label. The no-warm-up cold-start path has been
+simulated with synthetic votes; later evaluate on consented real votes by
+person and time, including calibration, 75%-agreement, time-to-agreement,
+fairness, and random/non-personalized baselines.
 
 ## 6. Backend contract and persistence
 
 Use the existing Railway Postgres service as the MVP source of truth; do not
 keep room state only in Flask process memory. A separate vector database is
-not needed for this phase. Store votes/events in relational tables; if a
-real per-user vector is added later, it is only 21 numbers and can be stored
-in a Postgres row with a model version.
+not needed. The model service stores each real user's 21 coefficients and bias
+in Postgres, alongside explicit exposures and their exact feature snapshots.
 
 Suggested tables (names are flexible):
 
@@ -249,31 +223,18 @@ frontend.
 
 ### What the model is
 
-- The model service loads the current real SideQuest activity catalog from
-  Railway's existing `public.places_catalog` table and caches 46,195 activities
-  in process memory at startup. Its checked-in item feature schema is
-  `sidequest_personal_content_21_v1`: 12 category bits, normalized catalog
-  price, and 8 category-imputed vibe features. Price is an item feature, never
-  a hard cutoff. The preference form is not sent to the model API.
-- A user embedding is a separate 21-value logistic coefficient vector plus a
-  bias for that user: \(P(Yes\mid u,i)=\sigma(\theta_u^T x_i+b_u)\). There is
-  no shared group preference vector. The 47,077-item synthetic experiment
-  schema and its reported AUC/group metrics are not the production schema or a
-  forecast for this API.
-- On the first recommendation request, FastAPI creates a zero-vector row for
-  each unseen member with `model_status=cold_start`. It does not score with
-  that untrained vector. It reuses a `trained` row for the same normalized
-  username and feature schema on later requests.
-- A member becomes trainable after 20 labeled exposures by default, with both
-  Yes and No labels. `MODEL_MIN_VOTES=20` and `MODEL_LOGISTIC_C=3.0` are
-  tentative implementation defaults, not values validated on real users.
-  Votes refit only that user's logistic model from their own exposures.
-- If even one member has no compatible trained row, the group uses the
-  transparent catalog-quality/category-diversity cold-start ranking. When all
-  members are trained, rank by the Poisson-binomial probability that at least
-  \(k=\lceil0.75N\rceil\) members say Yes. For four members, \(k=3\).
-- The FastAPI service never returns individual vectors or member probabilities.
-  Flask owns the room threshold decision and public vote state.
+- The model service loads 46,195 live place rows from Postgres and looks up
+  each exact experiment vector from `experiment_activity_vectors_v1.npz`.
+  The vector schema is `sq_exp_personal_13cat_pca8_v1`: 13 category/attribute
+  values plus 8 PCA aspects from the experiment's structured/text cache.
+- Each user's individual model is \(P(Yes\mid u,i)=\sigma(\theta_u^T x_i+b_u)\),
+  with a separate coefficient vector and bias. No group vector is created.
+- New users begin at \(\theta=0,b=0\). Once explicit votes arrive, the model
+  replays only that user's votes with the experiment's 8-step SGD update;
+  there is no 20-vote minimum and no synthetic warm start.
+- Group ranking matches the experiment's product of member Yes
+  probabilities. The API returns `required_yes_count` for Flask's separate
+  75%-Yes stopping rule and never returns individual probabilities/vectors.
 
 ### Exact internal calls Flask must make
 
@@ -290,7 +251,7 @@ token:
   "eligible_activity_ids": ["places_catalog.master_id-1", "places_catalog.master_id-2"],
   "exclude_activity_ids": [],
   "deck_size": 8,
-  "feature_schema_version": "sidequest_personal_content_21_v1"
+  "feature_schema_version": "sq_exp_personal_13cat_pca8_v1"
 }
 ```
 
@@ -361,7 +322,7 @@ item features, training, group scoring, or the model-owned Postgres tables.
 3. From Flask only, call `POST /internal/v1/recommendations` once the round
    and eligible activity IDs are locked. Pass stable room/round IDs, the
    normalized member usernames, threshold, `master_id` values, exclusions,
-   deck size, and `sidequest_personal_content_21_v1`. Save the returned order
+   deck size, and `sq_exp_personal_13cat_pca8_v1`. Save the returned order
    and hydrate those IDs to the cards sent to React.
 4. After committing a valid Yes/No to the app's canonical vote table, forward
    it through `PUT /internal/v1/feedback`. Use an outbox/retry so service
@@ -388,8 +349,9 @@ item features, training, group scoring, or the model-owned Postgres tables.
    app/model ID formats are agreed; room/session/vote tables remain
    Shehreyar's app-owned schema.
 4. Support his Flask adapter, help diagnose integration issues, and review
-   pilot logs/metrics. The 20-vote minimum and `C=3` remain provisional; do
-   not claim production quality from the synthetic experiment.
+   pilot logs/metrics. A separate zero-warm-up simulation now exercises the
+   cold-start path; its users and votes are synthetic and it does not establish
+   real-user quality.
 
 ## 8. Delivery phases and acceptance criteria
 
@@ -441,18 +403,19 @@ item features, training, group scoring, or the model-owned Postgres tables.
 - Start a small consented pilot only after teammate review of the data notice
   and retention period.
 
-### Phase F — FastAPI model service deployment (deployed)
+### Phase F — FastAPI model service deployment
 
-- The model API is deployed as the separate Railway `recommender-api` service
-  at `https://recommender-api-production-03dc7e98.up.railway.app`, using one
-  worker and the existing Postgres service.
-- The additive storage migration is applied. `/health` and `/ready` pass, and
-  `/v1/catalog/status` reports 46,195 cached activities with the 21-feature
-  schema.
-- Smoke checks verified service-token enforcement, deck ranking, idempotent
-  retries, vote recording, separate per-user model fitting at 20 labels, and
-  personalized ranking after training. Temporary test rows were deleted.
-  These checks used synthetic votes and do not establish real-world quality.
+- The Railway `recommender-api` service exists at
+  `https://recommender-api-production-03dc7e98.up.railway.app`; the additive
+  storage migration is applied to the existing Postgres service.
+- The live Railway revision is the superseded 12-category/price/8-vibe adapter.
+  Do not connect Flask traffic to it. The corrected experiment-parity pipeline
+  is on `feature/group-personal-recommender-mvp`; local checks verified exact
+  item vectors, cold-start online learning, per-user separation, and vote
+  retry behavior. Temporary smoke rows were removed.
+- After the corrected branch is merged to `main`, connect the existing Railway
+  service to the GitHub repository on `main` and verify the new schema at
+  `/v1/catalog/status`, `/ready`, recommendation, feedback, and cleanup.
 - Shehreyar's remaining work is Flask-to-FastAPI endpoint integration and
   feedback outbox/retry. Keep the token in Railway variables; never put it in
   React or source control. Review room authorization, hard-filter handling,
@@ -523,8 +486,9 @@ benchmark above and are not real-user validation.
 2. Apply hard feasibility before ranking, and retain provenance/unknown state
    for hours and accessibility.
 3. Log every item shown and each explicit response; unseen is not a No.
-4. Match the group score to the chosen voting threshold. The unanimity product
-   alone is not the 75% score.
+4. Preserve the experiment's unanimity product for the current model replica;
+   the app's 75% threshold is the separate stopping rule. Evaluate a threshold-
+   specific group score as a future experiment before changing this contract.
 5. Treat all simulator results as hypothesis-generation evidence until the
    live pilot supplies real data.
 
@@ -544,5 +508,5 @@ The owners should lock these before implementation begins:
 | Deck | Eight items/round; five rounds maximum, then explicit no-match recovery. |
 | Votes | One Yes/No per person/activity; private; pending is not a vote. |
 | Username | Normalize and reserve while active; guest names are not verified identity. |
-| Live ranker | Cold-start groups use the quality/diversity fallback; groups with a trained vector for every member use the individual logistic threshold scorer. The 20-vote and `C=3` settings are pilot defaults to monitor and retune. |
+| Live ranker | Experiment-matched 13+8 activity vectors, separate zero-start user vectors, experiment online SGD updates, and experiment product-of-Yes-probabilities ranking. Flask ends the quest at the configured threshold, default 75%. The zero-warm-up simulation reports 93.5% 3-of-4 by round 5 learned versus 52.8% random, using synthetic votes; this is not real-user validation. |
 

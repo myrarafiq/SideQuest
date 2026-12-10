@@ -62,10 +62,10 @@ cd frontend && npm install && npm run dev
 Open the Vite URL, http://127.0.0.1:5173. The dev server proxies `/api` to Flask on port 5001.
 
 FastAPI health is at http://127.0.0.1:8000/health and catalog cache status is
-at http://127.0.0.1:8000/v1/catalog/status. Recommendation calls still need
-the model-storage migration and Flask service adapter before an end-to-end
-room can use them. Do not run the draft migration against Railway as part of
-local setup.
+at http://127.0.0.1:8000/v1/catalog/status. The model storage migration is
+already applied. The production-matching source is on
+`feature/group-personal-recommender-mvp`; the current Railway deployment must
+be updated from GitHub after that branch is merged before Flask sends traffic.
 
 If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQUEST_CATALOG` to the full path of
 `SideQuest-ML/data/places_v1.parquet`.
