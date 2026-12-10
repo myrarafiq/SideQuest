@@ -171,9 +171,12 @@ def _room_call(fn):
         return jsonify({"error": exc.message}), exc.status
 
 
-def _user():
+def _user(require_data_use_consent=True):
     header = request.headers.get("Authorization", "")
-    return rooms.auth(header[7:] if header.startswith("Bearer ") else None)
+    username = rooms.auth(header[7:] if header.startswith("Bearer ") else None)
+    if require_data_use_consent and not rooms.has_current_data_use_consent(username):
+        raise ApiError(428, "Review the data-use notice before continuing.")
+    return username
 
 
 def _body():
@@ -182,12 +185,21 @@ def _body():
 
 @app.post("/api/session/claim")
 def session_claim():
-    return _room_call(lambda: rooms.claim(_body().get("username")))
+    return _room_call(lambda: rooms.claim(_body().get("username"), _body().get("data_use_consent") is True))
 
 
 @app.get("/api/session/me")
 def session_me():
-    return _room_call(lambda: rooms.me(_user()))
+    return _room_call(lambda: rooms.me(_user(require_data_use_consent=False)))
+
+
+@app.put("/api/session/consent")
+def session_consent():
+    def accept():
+        if _body().get("data_use_consent") is not True:
+            raise ApiError(400, "Accept the data-use notice to continue.")
+        return rooms.record_data_use_consent(_user(require_data_use_consent=False))
+    return _room_call(accept)
 
 
 @app.post("/api/rooms")

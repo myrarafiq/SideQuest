@@ -36,7 +36,8 @@ from rooms.model_client import ModelServiceError
 NYC = ZoneInfo("America/New_York")
 HOLD = timedelta(hours=2)           # a username is held this long after its last activity
 ROOM_IDLE = timedelta(hours=6)      # an untouched room stops counting as your "active room"
-FORM_VERSION = "v1_form"
+FORM_VERSION = "v2_preference_filters"
+DATA_USE_CONSENT_VERSION = "2026-12-09-v1"
 ACTIVE = ("lobby", "voting", "no_match")
 SCHEMA = Path(__file__).with_name("schema.sql")
 
@@ -80,7 +81,9 @@ class RoomService:
         return self.now().astimezone(NYC).date()
 
     # -- sessions -------------------------------------------------------------------------------
-    def claim(self, raw_username: str) -> dict:
+    def claim(self, raw_username: str, data_use_consent: bool = False) -> dict:
+        if data_use_consent is not True:
+            raise ApiError(400, "Review and accept the data-use notice to continue.")
         key, display = rules.normalize_username(raw_username)
         token = secrets.token_urlsafe(32)
         now = self.now()
@@ -90,20 +93,26 @@ class RoomService:
             if row and row["last_seen"] > now - HOLD:
                 raise ApiError(409, "That username is already in use. Try another one.")
             if row:   # held more than 2h ago: free again; the new holder continues that username's history
-                c.execute(text("UPDATE app_users SET token_hash=:h, display_name=:d, last_seen=:n WHERE username=:u"),
-                          {"h": _hash(token), "d": display, "n": now, "u": key})
+                c.execute(text("UPDATE app_users SET token_hash=:h, display_name=:d, last_seen=:n, "
+                               "data_use_consent_version=:cv, data_use_consent_at=:ca WHERE username=:u"),
+                          {"h": _hash(token), "d": display, "n": now, "cv": DATA_USE_CONSENT_VERSION,
+                           "ca": now, "u": key})
                 # leave any room the previous holder was still listed in
                 c.execute(text("UPDATE app_room_members SET left_at=:n WHERE username=:u AND left_at IS NULL"),
                           {"n": now, "u": key})
             else:
                 try:
                     with c.begin_nested():
-                        c.execute(text("INSERT INTO app_users (username, display_name, token_hash, last_seen) "
-                                       "VALUES (:u, :d, :h, :n)"),
-                                  {"u": key, "d": display, "h": _hash(token), "n": now})
+                        c.execute(text("INSERT INTO app_users (username, display_name, token_hash, last_seen, "
+                                       "data_use_consent_version, data_use_consent_at) "
+                                       "VALUES (:u, :d, :h, :n, :cv, :ca)"),
+                                  {"u": key, "d": display, "h": _hash(token), "n": now,
+                                   "cv": DATA_USE_CONSENT_VERSION, "ca": now})
                 except IntegrityError:
                     raise ApiError(409, "That username is already in use. Try another one.")
-            self._event(c, None, key, "username_claimed", {})
+            self._event(c, None, key, "username_claimed", {
+                "data_use_consent_version": DATA_USE_CONSENT_VERSION,
+            })
         return {"token": token, "username": key, "display_name": display}
 
     def auth(self, token: str | None) -> str:
@@ -121,9 +130,29 @@ class RoomService:
 
     def me(self, username: str) -> dict:
         with self.db.begin() as c:
-            u = c.execute(text("SELECT display_name FROM app_users WHERE username=:u"), {"u": username}).scalar()
+            u = c.execute(text("SELECT display_name, data_use_consent_version FROM app_users WHERE username=:u"),
+                          {"u": username}).mappings().first()
             room = self._active_room_code(c, username)
-        return {"username": username, "display_name": u, "active_room": room}
+        return {"username": username, "display_name": u["display_name"] if u else username,
+                "data_use_consent_version": u["data_use_consent_version"] if u else None,
+                "active_room": room}
+
+    def has_current_data_use_consent(self, username: str) -> bool:
+        with self.db.begin() as c:
+            version = c.execute(text("SELECT data_use_consent_version FROM app_users WHERE username=:u"),
+                                {"u": username}).scalar()
+        return version == DATA_USE_CONSENT_VERSION
+
+    def record_data_use_consent(self, username: str) -> dict:
+        now = self.now()
+        with self.db.begin() as c:
+            c.execute(text("UPDATE app_users SET data_use_consent_version=:v, data_use_consent_at=:n "
+                           "WHERE username=:u"),
+                      {"v": DATA_USE_CONSENT_VERSION, "n": now, "u": username})
+            self._event(c, None, username, "data_use_consent_granted", {
+                "data_use_consent_version": DATA_USE_CONSENT_VERSION,
+            })
+        return {"ok": True}
 
     def _active_room_code(self, c, username: str) -> str | None:
         """The room this user is still in (a matched room counts until they tap Done, so a refresh keeps the result)."""
@@ -215,6 +244,9 @@ class RoomService:
             if changed:   # everyone re-confirms against the new borough/date
                 c.execute(text("UPDATE app_room_members SET ready=FALSE WHERE room_id=:r"), {"r": room["id"]})
             self._touch(c, room["id"])
+            if changed:
+                self._event(c, room["id"], username, "room_settings_updated",
+                            {"borough": borough, "date": d.isoformat()})
         return {"ok": True}
 
     def _parse_date(self, raw) -> date:
@@ -248,30 +280,41 @@ class RoomService:
             ready = bool(body.get("ready", False))
             if ready and (not windows or wheelchair is None):
                 raise ApiError(400, "Add your time windows and answer the wheelchair question first.")
+            if ready and (not form or not form["categories"] or form["max_price"] is None
+                          or form["toggles"] is None):
+                raise ApiError(400, "Choose at least one activity, a budget, and your extras preference first.")
             c.execute(text("UPDATE app_room_members SET windows=CAST(:w AS JSONB), needs_wheelchair=:wc, "
                            "form=CAST(:f AS JSONB), form_version=:fv, ready=:ready WHERE room_id=:r AND username=:u"),
                       {"w": _j(windows), "wc": wheelchair, "f": _j(form), "fv": FORM_VERSION if form else None,
                        "ready": ready, "r": room["id"], "u": username})
             self._touch(c, room["id"])
-            if form is not None and form != m["form"]:
-                self._event(c, room["id"], username, "form_logged", {"form": form, "form_version": FORM_VERSION})
+            if (windows != m["windows"] or wheelchair != m["needs_wheelchair"] or form != m["form"]
+                    or ready != m["ready"]):
+                self._event(c, room["id"], username, "participant_intake_updated", {
+                    "windows": windows, "needs_wheelchair": wheelchair, "form": form,
+                    "form_version": FORM_VERSION, "ready": ready,
+                })
         return {"ok": True}
 
     def _parse_form(self, raw) -> dict | None:
-        """The v1 preference form, logged for research only. Every question allows 'prefer not to say' (null)."""
+        """Validate required activity, budget, and extras preferences."""
         if raw is None:
             return None
         if not isinstance(raw, dict):
             raise ApiError(400, "Bad form answers.")
         out = {}
         cats = raw.get("categories")
-        out["categories"] = None if cats is None else [x for x in cats if x in self.categories]
+        if cats is not None and not isinstance(cats, list):
+            raise ApiError(400, "Activity preferences must be a list.")
+        out["categories"] = None if cats is None else list(dict.fromkeys(x for x in cats if x in self.categories))
         price = raw.get("max_price")
         if price is not None and price not in (0, 1, 2, 3, 4):
             raise ApiError(400, "Max price must be 0 to 4.")
         out["max_price"] = price
         tog = raw.get("toggles")
-        out["toggles"] = None if tog is None else [x for x in tog if x in self.toggles]
+        if tog is not None and not isinstance(tog, list):
+            raise ApiError(400, "Extras preferences must be a list.")
+        out["toggles"] = None if tog is None else list(dict.fromkeys(x for x in tog if x in self.toggles))
         return out
 
     # -- start / continue ------------------------------------------------------------------------
@@ -295,7 +338,10 @@ class RoomService:
                 windows = [m["windows"] for m in members]
                 wheelchair = any(m["needs_wheelchair"] for m in members)
             start_dt, end_dt = self._common_window(room["outing_date"], windows)
-            eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair)
+            group_categories, group_price, group_toggles = self._group_preferences(members, cohort)
+            eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
+                                                  categories=group_categories, max_price=group_price,
+                                                  toggles=group_toggles)
             shown = self._shown_ids(c, room["id"])
             if not set(eligible) - set(shown):
                 raise ApiError(409, f"Nothing in {room['borough']} fits everyone's limits at "
@@ -307,7 +353,10 @@ class RoomService:
                        "st": start_dt, "we": end_dt, "wc": wheelchair, "r": room["id"]})
             self._event(c, room["id"], username, "started",
                         {"cohort": cohort, "start_time": start_dt.isoformat(), "window_end": end_dt.isoformat(),
-                         "borough": room["borough"], "needs_wheelchair": wheelchair, "eligible": len(eligible)})
+                         "borough": room["borough"], "needs_wheelchair": wheelchair,
+                         "preference_filters": {"categories": group_categories, "max_price": group_price,
+                                                "toggles": group_toggles},
+                         "eligible": len(eligible)})
             room = self._lock_room(c, code)
             self._new_round(c, room)
             self._touch(c, room["id"])
@@ -326,6 +375,17 @@ class RoomService:
         base = datetime(d.year, d.month, d.day)
         return base + timedelta(minutes=span[0]), base + timedelta(minutes=span[1])
 
+    def _group_preferences(self, members, cohort: list[str]) -> tuple[list[str], int, list[str]]:
+        by_name = {m["username"]: m["form"] for m in members}
+        prefs = [by_name.get(username) for username in cohort]
+        if any(not p or not p.get("categories") or p.get("max_price") is None or p.get("toggles") is None
+               for p in prefs):
+            raise ApiError(409, "Everyone must complete their activity and budget preferences first.")
+        categories = sorted({cat for p in prefs for cat in p["categories"]})
+        max_price = min(p["max_price"] for p in prefs)
+        toggles = sorted({tag for p in prefs for tag in p["toggles"]})
+        return categories, max_price, toggles
+
     def _start_blockers(self, room, members) -> list[str]:
         out = []
         if not room["borough"]:
@@ -337,6 +397,12 @@ class RoomService:
         waiting = [m["display_name"] for m in members if not m["ready"]]
         if waiting:
             out.append("Waiting for " + ", ".join(waiting) + " to be ready.")
+        missing_preferences = [m["display_name"] for m in members
+                               if not m["form"] or not m["form"].get("categories")
+                               or m["form"].get("max_price") is None or m["form"].get("toggles") is None]
+        if missing_preferences:
+            out.append("Waiting for " + ", ".join(missing_preferences) +
+                       " to choose activities, a budget, and extra filters.")
         return out
 
     def continue_room(self, username: str, code: str, action: str) -> dict:
@@ -375,7 +441,10 @@ class RoomService:
         if room["rounds_left"] <= 0:
             self._no_match(c, room, "rounds")
             return
-        eligible = self.catalog.eligible_ids(room["borough"], room["start_time"], bool(room["needs_wheelchair"]))
+        members = self._members(c, room["id"], include_left=True)
+        categories, max_price, toggles = self._group_preferences(members, room["cohort"] or [])
+        eligible = self.catalog.eligible_ids(room["borough"], room["start_time"], bool(room["needs_wheelchair"]),
+                                              categories=categories, max_price=max_price, toggles=toggles)
         shown = self._shown_ids(c, room["id"])
         if not set(eligible) - set(shown):
             self._no_match(c, room, "out_of_places")
@@ -467,6 +536,10 @@ class RoomService:
         c.execute(text("INSERT INTO app_card_results (round_id, position, activity_id, outcome, yes_count, no_count) "
                        "VALUES (:id, :p, :a, :o, :y, :n) ON CONFLICT DO NOTHING"),
                   {"id": rnd["id"], "p": pos, "a": activity, "o": outcome, "y": yes, "n": no})
+        self._event(c, room["id"], None, "card_resolved", {
+            "round_id": rnd["id"], "position": pos, "activity_id": activity,
+            "outcome": outcome, "yes_count": yes, "no_count": no,
+        })
         if outcome == "match":
             c.execute(text("INSERT INTO app_matches (room_id, round_id, activity_id, yes_count, required_yes, "
                            "cohort_size) VALUES (:r, :id, :a, :y, :k, :n) ON CONFLICT DO NOTHING"),
@@ -510,6 +583,10 @@ class RoomService:
                 c.execute(text("INSERT INTO app_feedback_outbox (payload) VALUES (CAST(:p AS JSONB))"),
                           {"p": _j({"room_id": room["id"], "round_id": rnd["id"], "username": username,
                                     "activity_id": activity, "vote": vote})})
+                self._event(c, room["id"], username, "vote_submitted", {
+                    "round_id": rnd["id"], "position": rnd["current_position"],
+                    "activity_id": activity, "vote": vote,
+                })
             self._tick(c, room)
             self._touch(c, room["id"])
         self.flush_outbox(force=True)

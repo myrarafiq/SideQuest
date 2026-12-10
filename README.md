@@ -2,8 +2,8 @@
 
 **Next MVP plan:** see [the room-code, per-person constraints, 75% voting, and model-integration plan](docs/mvp_room_voting_plan.md). That plan records the newer owner decisions; this README below describes the current prototype.
 
-One page: set up an outing (borough, group size, time), add what each person wants (budget, activities,
-optional extras), and get **one deck of NYC places that fits the whole group**.
+Set up an outing (borough, group size, time), collect each person's activities, budget, and extra filters,
+and get **one deck of NYC places that fits the group**.
 
 This repo holds the **app only**: the fitted model and the decision logic that turns inputs into a deck.
 Fitting and evaluation live in the [SideQuest-ML](https://github.com/SherryKhanW/SideQuest-ML) model repo.
@@ -72,19 +72,27 @@ If SideQuest-ML is somewhere else, copy `.env.example` to `.env` and set `SIDEQU
 
 ## Rooms and voting
 
-Guests claim a username, the host creates a room and shares its code or `/join/<code>` link, everyone adds
-their free time windows and wheelchair answer (the v1 preference form is optional and logged only), and
-the host starts voting. Everyone sees the same card for up to 30 seconds and votes Yes/No once. A card
-wins as soon as 75% of the group (2/2, 3/3, 3/4, 4/5) say Yes, and skips as soon as that's impossible.
+Guests claim a username, review the data-use notice, and the host creates a room and shares its code or
+`/join/<code>` link. Each person enters availability, wheelchair needs, at least one activity category,
+a max price, and an extras choice. Categories from the group are combined, the lowest budget applies, and
+selected extras filter the candidate pool. Everyone sees the same card for up to 30 seconds and votes
+Yes/No once. A card wins as soon as 75% of the group (2/2, 3/3, 3/4, 4/5) say Yes, and skips as soon as
+that's impossible.
 Each round is 8 cards, up to 5 rounds; then the host can keep going or revise the borough and times.
 
-- `rooms/service.py`: rooms, rounds, votes, and the 75% rule, on Postgres. There's no background worker:
-  every poll closes an expired card.
-- `rooms/catalog.py`: the hard filters (borough; open at the start of the shared window and not closing
-  within 30 min, unknown hours allowed but labelled; confirmed wheelchair access if anyone needs it).
+- `rooms/service.py`: rooms, consent acknowledgments, intake versions, rounds, votes, and the 75% rule are
+  stored in Postgres. `app_events` records important room, preference, vote, and result events. There's no
+  background worker: every poll closes an expired card.
+- `rooms/catalog.py`: filters by borough, group category choices, lowest member budget, selected extras,
+  shared-window opening hours, and confirmed wheelchair access when anyone needs it.
 - `rooms/model_client.py`: Flask calls the recommender service (`SideQuest-ML/backend/recommender_api`)
   server-to-server for each round's deck, and forwards every vote through an outbox so an outage loses nothing.
 - `frontend/src/App.jsx`: the screens (username, create/join, lobby, voting, match / no match).
+
+The onboarding notice explains that availability, access needs, preferences, places shown, and votes are
+stored under the participant's username. Participants acknowledge this before entering a room; votes update
+their individual recommender profile. The app stores structured participation events rather than raw
+keystrokes or background polling requests.
 
 Local setup (once): start a Postgres for the room tables, then add `APP_DATABASE_URL`,
 `RECOMMENDER_BASE_URL`, `RECOMMENDER_SERVICE_TOKEN` and `MODEL_USER_PREFIX=dev-` to `.env`
@@ -116,7 +124,7 @@ SideQuest-ML clone and is gitignored here.
 ## How a deck is made
 
 1. **Room:** borough(s), group size and time.
-2. **Each person:** max spend, activities, optional extras (kid-friendly, outdoors, late night & drinks) and wheelchair access.
+2. **Each person:** max spend, activities, selected extras (kid-friendly, outdoors, late night & drinks) and wheelchair access.
 3. **Hard limits** are never broken:
    - the chosen boroughs,
    - the **lowest** budget in the group,

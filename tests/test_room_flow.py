@@ -22,7 +22,7 @@ class FakeCatalog:
     def __init__(self):
         self.pool = IDS
 
-    def eligible_ids(self, borough, when, needs_wheelchair):
+    def eligible_ids(self, borough, when, needs_wheelchair, **preferences):
         return list(self.pool)
 
     def card(self, activity_id, when):
@@ -78,7 +78,7 @@ def svc():
 
 
 def users(svc, *names):
-    return [svc.claim(n)["username"] for n in names]
+    return [svc.claim(n, data_use_consent=True)["username"] for n in names]
 
 
 def ready_room(svc, names, windows=None):
@@ -89,7 +89,9 @@ def ready_room(svc, names, windows=None):
     svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
     for u in us:
         svc.update_intake(u, code, {"windows": windows or [{"start": "18:00", "end": "22:00"}],
-                                    "needs_wheelchair": False, "form": None, "ready": True})
+                                    "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
+                                    "ready": True})
     return us, code
 
 
@@ -107,12 +109,12 @@ def vote_all(svc, code, us, votes):
 
 
 def test_username_held_two_hours(svc):
-    svc.claim("Ali")
+    svc.claim("Ali", data_use_consent=True)
     with pytest.raises(ApiError) as e:
-        svc.claim("ali")
+        svc.claim("ali", data_use_consent=True)
     assert e.value.status == 409
     svc.clock_obj.t += timedelta(hours=2, minutes=1)
-    assert svc.claim("ALI")["username"] == "ali"
+    assert svc.claim("ALI", data_use_consent=True)["username"] == "ali"
 
 
 def test_match_ends_room_as_soon_as_threshold_reached(svc):
@@ -205,11 +207,13 @@ def test_start_blocked_until_ready_and_overlapping(svc):
     svc.join_room(us[1], code)
     svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
     svc.update_intake(us[0], code, {"windows": [{"start": "18:00", "end": "19:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
                                     "ready": True})
     with pytest.raises(ApiError) as e:
         svc.start(us[0], code)
     assert "ben" in e.value.message
     svc.update_intake(us[1], code, {"windows": [{"start": "18:45", "end": "20:00"}], "needs_wheelchair": True,
+                                    "form": {"categories": ["Restaurants"], "max_price": 4, "toggles": []},
                                     "ready": True})
     with pytest.raises(ApiError) as e:                         # only 15 minutes in common
         svc.start(us[0], code)

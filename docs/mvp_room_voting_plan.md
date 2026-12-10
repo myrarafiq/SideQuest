@@ -7,13 +7,14 @@
 This plan records the current team decisions from the MVP discussion. For the
 items below, it supersedes conflicting defaults in the older prototype and
 `docs/product_brief.md`: guest usernames, a shared group borough, per-person
-availability/accessibility, form answers logged but not used for ranking, and
-a configurable agreement threshold defaulting to 75%.
+availability/accessibility, required category and budget preferences that
+filter the candidate pool, a clear data-use acknowledgment, and a configurable
+agreement threshold defaulting to 75%.
 
 ## 1. MVP goal
 
-A group creates a room, shares a code, completes required constraints and a
-logging-only preference form, then votes Yes/No on activity cards. A room
+A group creates a room, shares a code, acknowledges the data-use notice,
+completes required constraints and preferences, then votes Yes/No on activity cards. A room
 finishes when one activity reaches the configured share of Yes votes. The
 default is 75%; the result must say how many members approved it (for example,
 “3 of 4 approved”), not imply unanimity.
@@ -30,7 +31,7 @@ votes so it can be evaluated later.
 | --- | --- | --- |
 | `SideQuest/app.py` | Flask has `GET /api/options` and one-shot `POST /api/recommend`. | Add persistent room, join, readiness, deck, vote, and result endpoints. |
 | `SideQuest/frontend/src/App.jsx` | One page collects all member preferences, then renders a static deck. | Rework into username, create/join, lobby/intake, voting, and result states. |
-| `SideQuest/engine/group.py` | Builds a shared static deck from the current form and uses group borough/time, lowest member price, and any-member wheelchair need. | Keep the catalog/card foundation where useful; implement the new hard-rule contract. The preference form must stop affecting ranking/filtering. |
+| `SideQuest/engine/group.py` | Builds a shared static deck from the current form and uses group borough/time, lowest member price, and any-member wheelchair need. | Keep the catalog/card foundation; apply required group categories, lowest budget, and selected extra filters before model ranking. |
 | `SideQuest/model/model_v1.json` | K-means centroids from the older SideQuest-ML v1. | This is a different model from the recent per-person logistic experiment. Don’t describe them as the same model. |
 | `SideQuest-ML/models/places_kmeans_v1/` | Offline K-means fitting/evaluation and old form-driven group ranking. | Reference for catalog features and historical results, not the new voting engine. |
 | `sq_form_embed/group_recommender_pipeline.py` | Per-person logistic model, simulated voting, hard filters, random comparison and metrics. | Research reference and future model interface; its simulated user vectors are not production user profiles. |
@@ -54,11 +55,11 @@ aspects, standardized and L2-normalized by the same full-catalog transform.
 4. **Each person submits required hard constraints.** Each member enters
    availability windows and explicitly answers whether wheelchair access is
    required. A group member cannot silently edit another person's answers.
-5. **Each person submits the existing preference form.** Store its answers
-   with a form-version identifier for research. They do **not** influence
-   candidate filtering, model scores, ranking, or voting thresholds in this
-   MVP. Provide an explicit “skip/prefer not to answer” value where needed so
-   a member is not forced to invent an answer.
+5. **Each person submits preferences.** Require at least one activity category,
+   a max-price level, and an explicit extra-filter choice. Categories are
+   combined across the group, the lowest member budget applies, and selected
+   extra filters are applied before ranking. Store versioned answers and
+   disclose their use for future recommendation improvement before signup.
 6. **Start voting when everyone is ready.** The backend intersects member
    availability. If there is no common time, explain that and return to
    intake; do not invent an overlap. Build the eligible activity pool using
@@ -107,10 +108,9 @@ then stable activity ID). Prevent retries from duplicating votes or matches.
   must fit the group's common overlap. Store timezone-aware timestamps.
 - **Wheelchair access:** if any participant requires it, require confirmed
   accessible entrance data. Unknown does not satisfy a hard requirement.
-- **Price:** do not apply a price cutoff in this MVP. The preference form is
-  logging-only; price can be displayed as catalog data if available.
-- **Other preference-form fields:** logged only and excluded from the
-  candidate eligibility and ranking code paths.
+- **Price:** apply the lowest selected member budget as a candidate cutoff.
+- **Categories and extras:** combine categories and selected extras across
+  the group, then filter candidates before the recommender ranks them.
 
 The group must complete required hard fields before starting. If candidate
 facts are unknown, don’t claim they are verified. If no items satisfy the
@@ -140,10 +140,10 @@ rates do not estimate cold-start app performance.
 - With all users at zero, every activity has the same preference score. The
   first deck uses a request-seeded random tie order to collect real feedback;
   later decks use the updated individual vectors.
-- The form remains logging-only. Borough, hours/availability, wheelchair
-  accessibility, and other required feasibility rules are applied by Flask
-  before the eligible activity IDs are sent to the model service. Price is
-  never a hard cutoff.
+- Required category, budget, and extra-filter choices shape candidate
+  eligibility. Borough, hours/availability, wheelchair accessibility, and
+  preference filters are applied by Flask before eligible activity IDs reach
+  the model service. The shared budget is a hard cutoff.
 
 The username remains the temporary model key. Since guest usernames are not
 verified identities, a later claimant could inherit a profile; move to an
@@ -173,7 +173,7 @@ Suggested tables (names are flexible):
 | --- | --- |
 | `user_sessions` | normalized username, session-token hash, `last_seen`, `expires_at`; unique active username lease. |
 | `rooms` | internal ID, unique join code, creator, status, shared borough(s), threshold, current round/version, timestamps. |
-| `room_members` | room ID, username/user key, readiness, personal availability windows, wheelchair requirement, logging-only form JSON/version. |
+| `room_members` | room ID, username/user key, readiness, personal availability windows, wheelchair requirement, required preference JSON/version. |
 | `rounds` | room, round number, locked cohort, candidate IDs/order, ranker version, opened/closed state. |
 | `votes` | round, user key, activity ID, Yes/No, timestamp; unique `(round_id, user_key, activity_id)`. |
 | `matches` | room/round, activity ID, threshold and Yes count, created timestamp; one final match per room. |
@@ -203,7 +203,7 @@ POST   /api/session/heartbeat             -> renew active username lease
 POST   /api/rooms                          -> create code + room settings
 POST   /api/rooms/join                     -> join by code
 GET    /api/rooms/<code>                   -> safe room status/readiness
-PUT    /api/rooms/<code>/me/intake         -> hard constraints + logged-only form
+PUT    /api/rooms/<code>/me/intake         -> hard constraints + required preferences
 POST   /api/rooms/<code>/start             -> lock cohort, build round 1
 GET    /api/rooms/<code>/rounds/current    -> current ordered deck + aggregate state
 PUT    /api/rooms/<code>/votes/<activity>  -> submit/update Yes/No, evaluate threshold
@@ -315,10 +315,10 @@ item features, training, group scoring, or the model-owned Postgres tables.
    corresponding public Flask APIs. Keep the guest session token; Flask must
    resolve the current username from that session.
 2. Implement shared borough and each member's availability/wheelchair intake,
-   app-owned hard filtering, form logging, rooms/rounds/votes/matches
+   required preference filters, consent acknowledgment, event logging, and rooms/rounds/votes/matches
    persistence, and the public room-state APIs. Preserve the agreed rules:
    unknown hours may pass but must be labeled unknown; unknown wheelchair
-   access fails when a member requires it; price is never a hard cutoff.
+   access fails when a member requires it; the lowest member max price is a hard cutoff.
 3. From Flask only, call `POST /internal/v1/recommendations` once the round
    and eligible activity IDs are locked. Pass stable room/round IDs, the
    normalized member usernames, threshold, `master_id` values, exclusions,
@@ -372,13 +372,15 @@ item features, training, group scoring, or the model-owned Postgres tables.
 - State survives reloads and Railway process restarts because it is stored
   in Postgres.
 
-### Phase C — constraints, form logging, deck
+### Phase C — constraints, required preferences, deck
 
 - Every member must submit required personal hard fields before start.
 - No overlapping availability means no deck and a clear explanation.
 - A wheelchair requirement filters to confirmed accessible candidates.
-- Changing a logging-only form answer does not change the candidate set or
-  ranker score; it is recorded with its form version.
+- Each participant's categories, budget, extras, availability, and access needs
+  are stored with a form version and included in the recorded intake event.
+- The group category union, lowest budget, and selected extras determine the
+  candidate set. Persist the exact eligible and displayed IDs for evaluation.
 - Every round stores a stable list of up to eight eligible, not-previously-
   shown activity IDs.
 
@@ -465,10 +467,7 @@ current `SideQuest/engine/`.
   liked cards, and 4.5 liked cards for the least-served member on average.
   Those scores were judged against synthetic member preferences and the old
   form-driven hard-budget policy. They do not establish real satisfaction or
-  validate this MVP's logging-only form policy.
-- The live prototype's current form answers drive its old ranking and some
-  hard filters. That behavior conflicts with this MVP's logging-only form
-  decision and must be explicitly changed.
+  validate the current required preference-filter policy.
 
 ### Other `sq_form_embed` prototype results
 

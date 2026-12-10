@@ -6,9 +6,15 @@ CREATE TABLE IF NOT EXISTS app_users (
     username      TEXT PRIMARY KEY,               -- normalized (lower-case) guest name; also the model's user key
     display_name  TEXT NOT NULL,
     token_hash    TEXT NOT NULL,                  -- sha256 of the browser's session token
+    data_use_consent_version TEXT,
+    data_use_consent_at TIMESTAMPTZ,
     last_seen     TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Additive migration for databases created before the data-use notice.
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS data_use_consent_version TEXT;
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS data_use_consent_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS app_rooms (
     id            TEXT PRIMARY KEY,               -- uuid, also sent to the model service as room_id
@@ -39,7 +45,7 @@ CREATE TABLE IF NOT EXISTS app_room_members (
     ready            BOOLEAN NOT NULL DEFAULT FALSE,
     windows          JSONB,                       -- [{"start": "14:00", "end": "19:00"}, ...] on the room's date
     needs_wheelchair BOOLEAN,                     -- NULL = not answered yet
-    form             JSONB,                       -- logging only: never used for filtering or ranking
+    form             JSONB,                       -- versioned category, budget, and extra-filter preferences
     form_version     TEXT,
     PRIMARY KEY (room_id, username)
 );

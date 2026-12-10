@@ -4,6 +4,7 @@ import Confetti from "./Confetti.jsx";
 import { api, clearToken, getToken, setToken } from "./api.js";
 
 const POLL_MS = 2000;
+const DATA_USE_CONSENT_VERSION = "2026-12-09-v1";
 
 function joinCodeFromUrl() {
   const m = window.location.pathname.match(/^\/join\/([A-Za-z0-9-]+)/);
@@ -22,6 +23,23 @@ function Logo() {
 
 function ErrorText({ children }) {
   return children ? <p className="error" role="alert">{children}</p> : null;
+}
+
+function DataUseDisclosure({ accepted, onChange }) {
+  return (
+    <div className="data-use-notice">
+      <p><strong>How SideQuest uses your data</strong></p>
+      <p>We store your room activity, availability, access needs, selected interests and budget, the places
+        shown to you, and your Yes/No votes in the app database under your username. Your interests and
+        budget filter the group’s suggestions. Your votes update your individual recommendation profile
+        and are used to improve future recommendations. Other room members see shared room status, not
+        your individual votes.</p>
+      <label className="consent-check">
+        <input type="checkbox" checked={accepted} onChange={(e) => onChange(e.target.checked)} />
+        <span>I have read this and agree to this data use.</span>
+      </label>
+    </div>
+  );
 }
 
 // -- app shell ---------------------------------------------------------------------------------------
@@ -92,6 +110,8 @@ export default function App() {
   } else if (!me) {
     screen = error ? <div className="panel"><ErrorText>{error}</ErrorText>
       <button className="btn" onClick={loadMe}>Try again</button></div> : <Loading />;
+  } else if (me.data_use_consent_version !== DATA_USE_CONSENT_VERSION) {
+    screen = <DataUseConsent onAccepted={loadMe} onSignOut={signOut} />;
   } else if (me.active_room) {
     screen = <Room code={me.active_room} options={options} optionsError={optionsError}
       onExit={exitRoom} onSessionLost={signOut} />;
@@ -119,13 +139,14 @@ function Welcome({ onClaimed }) {
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [accepted, setAccepted] = useState(false);
 
   async function submit(e) {
     e.preventDefault();
     setBusy(true);
     setError("");
     try {
-      const res = await api("POST", "/api/session/claim", { username: name });
+      const res = await api("POST", "/api/session/claim", { username: name, data_use_consent: accepted });
       onClaimed(res.token);
     } catch (err) {
       setError(err.message);
@@ -145,10 +166,48 @@ function Welcome({ onClaimed }) {
                maxLength={20} placeholder="e.g. sam_k" onChange={(e) => setName(e.target.value)} />
         <p className="hint">3–20 letters, numbers, _ or -. It's yours while you're active and for 2 hours after.
           SideQuest learns what you like under this name.</p>
+        <DataUseDisclosure accepted={accepted} onChange={setAccepted} />
         <ErrorText>{error}</ErrorText>
-        <button className="btn btn-primary btn-block" disabled={busy || name.trim().length < 3}>
+        <button className="btn btn-primary btn-block" disabled={busy || name.trim().length < 3 || !accepted}>
           {busy ? "Checking…" : "Let's go"}
         </button>
+      </form>
+    </section>
+  );
+}
+
+function DataUseConsent({ onAccepted, onSignOut }) {
+  const [accepted, setAccepted] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("PUT", "/api/session/consent", { data_use_consent: true });
+      await onAccepted();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="stack">
+      <div>
+        <p className="kicker">Before continuing</p>
+        <h1 className="h1-small">How your SideQuest data is used</h1>
+      </div>
+      <form className="panel" onSubmit={submit}>
+        <DataUseDisclosure accepted={accepted} onChange={setAccepted} />
+        <ErrorText>{error}</ErrorText>
+        <button className="btn btn-primary btn-block" disabled={busy || !accepted}>
+          {busy ? "Saving…" : "Agree and continue"}
+        </button>
+        <button type="button" className="link" onClick={onSignOut}>Sign out</button>
       </form>
     </section>
   );
@@ -461,13 +520,16 @@ function MyIntake({ state, code, refresh, options }) {
     await submit(false);
   }
 
-  if (mine.ready) {
+  const savedPreferences = mine.form?.categories?.length && mine.form.max_price !== null
+    && Array.isArray(mine.form.toggles);
+  if (mine.ready && savedPreferences) {
     return (
       <div className="panel panel-ready">
         <h3 className="panel-title">You're ready ✓</h3>
         <p className="setting-readout">
           🕒 {mine.windows.map((w) => `${w.start}–${w.end}`).join(", ")} ·{" "}
           {mine.needs_wheelchair ? "♿ wheelchair access needed" : "no access needs"}
+          {` · ${mine.form.categories.join(", ")} · ${PRICE_LABELS[mine.form.max_price]}`}
         </p>
         <button className="btn btn-ghost btn-small" onClick={edit} disabled={busy}>Edit my answers</button>
       </div>
@@ -480,8 +542,11 @@ function MyIntake({ state, code, refresh, options }) {
   const toggleIn = (key, value) => {
     const cur = draft.form[key] || [];
     const next = cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value];
-    setForm(key, next.length ? next : null);
+    setForm(key, next.length ? next : key === "categories" ? null : []);
   };
+  const preferencesComplete = Boolean(draft.form.categories?.length)
+    && draft.form.max_price !== null && Array.isArray(draft.form.toggles);
+  const intakeComplete = draft.needs_wheelchair !== null && preferencesComplete;
 
   return (
     <div className="panel">
@@ -515,36 +580,37 @@ function MyIntake({ state, code, refresh, options }) {
       </div>
       {draft.needs_wheelchair && <p className="hint">We'll only show places with a confirmed accessible entrance.</p>}
 
-      <details className="form-optional">
-        <summary>Quick survey (optional — helps our research, doesn't change your cards)</summary>
-        <p className="label">What are you into?</p>
-        <div className="chip-row">
-          {(options?.categories || []).map((c) => (
-            <button key={c} type="button" className={draft.form.categories?.includes(c) ? "pick on" : "pick"}
-                    aria-pressed={!!draft.form.categories?.includes(c)} onClick={() => toggleIn("categories", c)}>{c}</button>
-          ))}
-        </div>
-        <p className="label">Max price</p>
-        <div className="chip-row">
-          {PRICE_LABELS.map((label, v) => (
-            <button key={label} type="button" className={draft.form.max_price === v ? "pick on" : "pick"}
-                    aria-pressed={draft.form.max_price === v}
-                    onClick={() => setForm("max_price", draft.form.max_price === v ? null : v)}>{label}</button>
-          ))}
-        </div>
-        <p className="label">Extras</p>
-        <div className="chip-row">
-          {(options?.toggles || []).map((t) => (
-            <button key={t.id} type="button" className={draft.form.toggles?.includes(t.id) ? "pick on" : "pick"}
-                    aria-pressed={!!draft.form.toggles?.includes(t.id)} onClick={() => toggleIn("toggles", t.id)}>{t.label}</button>
-          ))}
-        </div>
-        <p className="hint">Leave anything blank for "prefer not to say".</p>
-      </details>
+      <p className="label">Choose activities that interest you</p>
+      <div className="chip-row">
+        {(options?.categories || []).map((c) => (
+          <button key={c} type="button" className={draft.form.categories?.includes(c) ? "pick on" : "pick"}
+                  aria-pressed={!!draft.form.categories?.includes(c)} onClick={() => toggleIn("categories", c)}>{c}</button>
+        ))}
+      </div>
+      <p className="label">Your max price</p>
+      <div className="chip-row" role="radiogroup" aria-label="Maximum price">
+        {PRICE_LABELS.map((label, v) => (
+          <button key={label} type="button" role="radio" className={draft.form.max_price === v ? "pick on" : "pick"}
+                  aria-checked={draft.form.max_price === v}
+                  onClick={() => setForm("max_price", v)}>{label}</button>
+        ))}
+      </div>
+      <p className="label">Extra filters</p>
+      <div className="chip-row">
+        {(options?.toggles || []).map((t) => (
+          <button key={t.id} type="button" className={draft.form.toggles?.includes(t.id) ? "pick on" : "pick"}
+                  aria-pressed={!!draft.form.toggles?.includes(t.id)} onClick={() => toggleIn("toggles", t.id)}>{t.label}</button>
+        ))}
+        <button type="button" className={draft.form.toggles?.length === 0 ? "pick on" : "pick"}
+                aria-pressed={draft.form.toggles?.length === 0}
+                onClick={() => setForm("toggles", [])}>No extra filters</button>
+      </div>
+      <p className="hint">Your chosen categories, budget, and extra filters shape the places shown to the group.
+        Categories are combined across the group; the lowest max price applies.</p>
 
       <ErrorText>{error}</ErrorText>
       <button className="btn btn-primary btn-block" onClick={() => submit(true)}
-              disabled={busy || draft.needs_wheelchair === null}>
+              disabled={busy || !intakeComplete}>
         {busy ? "Saving…" : "I'm ready"}
       </button>
     </div>
