@@ -116,8 +116,7 @@ function Welcome({ onClaimed }) {
     <section className="hero">
       <p className="kicker">Group plans, decided together</p>
       <h1>Swipe until your whole crew says <em>yes</em>.</h1>
-      <p className="lede">Make a room, share the code, and vote on NYC spots together. The first place
-        3 out of 4 of you love wins.</p>
+      <p className="lede">Make a room, share the code, and vote on NYC spots together.</p>
       <form className="panel" onSubmit={submit}>
         <label htmlFor="username" className="label">Pick a username</label>
         <input id="username" className="input input-big" value={name} autoFocus autoComplete="off"
