@@ -24,7 +24,9 @@ which the service answers with the same deck.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import math
 import secrets
 import threading
 import time
@@ -40,7 +42,6 @@ from rooms import rules
 from rooms.model_client import ModelServiceError
 
 NYC = ZoneInfo("America/New_York")
-HOLD = timedelta(hours=2)           # a username is held this long after its last activity
 ROOM_IDLE = timedelta(hours=6)      # an untouched room stops counting as your "active room"
 FORM_VERSION = "v2_preference_filters"
 DATA_USE_CONSENT_VERSION = "2026-12-09-v1"
@@ -57,6 +58,38 @@ class ApiError(Exception):
 
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+PIN_ITERATIONS = 200_000
+
+
+def _hash_pin(pin: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, PIN_ITERATIONS)
+    return f"pbkdf2_sha256${PIN_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def _pin_matches(pin: str, stored: str) -> bool:
+    try:
+        _, iterations, salt, digest = stored.split("$")
+        candidate = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), int(iterations))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(candidate.hex(), digest)
+
+
+def _username(raw) -> tuple[str, str]:
+    try:
+        return rules.normalize_username(raw)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+
+
+def _pin(raw) -> str:
+    try:
+        return rules.normalize_pin(raw)
+    except ValueError as e:
+        raise ApiError(400, str(e))
 
 
 def _j(value) -> str:
@@ -87,39 +120,75 @@ class RoomService:
         return self.now().astimezone(NYC).date()
 
     # -- sessions -------------------------------------------------------------------------------
-    def claim(self, raw_username: str, data_use_consent: bool = False) -> dict:
+    def claim(self, raw_username: str, raw_pin=None, data_use_consent: bool = False) -> dict:
+        """Create a username with a PIN, or sign its owner back in (any device) with that PIN.
+
+        Usernames are permanent: once taken, only the matching PIN opens them, so a person's votes and
+        form answers stay linked to one profile. Signing in replaces the session token, so an older
+        device is signed out. Wrong PINs lock the name for a while after MAX_PIN_FAILURES in a row.
+        """
         if data_use_consent is not True:
             raise ApiError(400, "Review and accept the data-use notice to continue.")
-        key, display = rules.normalize_username(raw_username)
+        key, display = _username(raw_username)
+        pin = _pin(raw_pin)
         token = secrets.token_urlsafe(32)
         now = self.now()
-        with self.db.begin() as c:
-            row = c.execute(text("SELECT last_seen FROM app_users WHERE username=:u FOR UPDATE"),
-                            {"u": key}).mappings().first()
-            if row and row["last_seen"] > now - HOLD:
-                raise ApiError(409, "That username is already in use. Try another one.")
-            if row:   # held more than 2h ago: free again; the new holder continues that username's history
-                c.execute(text("UPDATE app_users SET token_hash=:h, display_name=:d, last_seen=:n, "
-                               "data_use_consent_version=:cv, data_use_consent_at=:ca WHERE username=:u"),
-                          {"h": _hash(token), "d": display, "n": now, "cv": DATA_USE_CONSENT_VERSION,
-                           "ca": now, "u": key})
-                # leave any room the previous holder was still listed in
-                c.execute(text("UPDATE app_room_members SET left_at=:n WHERE username=:u AND left_at IS NULL"),
-                          {"n": now, "u": key})
-            else:
+        error = None
+        with self.db.begin() as c:   # failures must commit, so errors are raised after the block
+            row = c.execute(text("SELECT display_name, pin_hash, pin_failures, pin_locked_until FROM app_users "
+                                 "WHERE username=:u FOR UPDATE"), {"u": key}).mappings().first()
+            if row is None:
                 try:
                     with c.begin_nested():
                         c.execute(text("INSERT INTO app_users (username, display_name, token_hash, last_seen, "
-                                       "data_use_consent_version, data_use_consent_at) "
-                                       "VALUES (:u, :d, :h, :n, :cv, :ca)"),
+                                       "data_use_consent_version, data_use_consent_at, pin_hash) "
+                                       "VALUES (:u, :d, :h, :n, :cv, :ca, :p)"),
                                   {"u": key, "d": display, "h": _hash(token), "n": now,
-                                   "cv": DATA_USE_CONSENT_VERSION, "ca": now})
+                                   "cv": DATA_USE_CONSENT_VERSION, "ca": now, "p": _hash_pin(pin)})
                 except IntegrityError:
-                    raise ApiError(409, "That username is already in use. Try another one.")
-            self._event(c, None, key, "username_claimed", {
-                "data_use_consent_version": DATA_USE_CONSENT_VERSION,
-            })
+                    error = (409, "That username was just taken. Try again.")
+                else:
+                    self._event(c, None, key, "username_claimed", {
+                        "data_use_consent_version": DATA_USE_CONSENT_VERSION,
+                    })
+            elif row["pin_hash"] is None:
+                error = (409, "That username is taken. Pick another one.")
+            elif row["pin_locked_until"] is not None and row["pin_locked_until"] > now:
+                minutes = math.ceil((row["pin_locked_until"] - now).total_seconds() / 60)
+                error = (429, f"Too many wrong PINs. Try again in {minutes} min.")
+            elif not _pin_matches(pin, row["pin_hash"]):
+                failures = row["pin_failures"] + 1
+                locked = failures >= rules.MAX_PIN_FAILURES
+                c.execute(text("UPDATE app_users SET pin_failures=:f, pin_locked_until=:l WHERE username=:u"),
+                          {"f": 0 if locked else failures,
+                           "l": now + timedelta(minutes=rules.PIN_LOCK_MINUTES) if locked else None, "u": key})
+                self._event(c, None, key, "sign_in_failed", {"locked": locked})
+                error = ((429, f"Too many wrong PINs. Try again in {rules.PIN_LOCK_MINUTES} min.") if locked else
+                         (403, "That username is taken, or the PIN is wrong."))
+            else:
+                display = row["display_name"]
+                c.execute(text("UPDATE app_users SET token_hash=:h, last_seen=:n, pin_failures=0, "
+                               "pin_locked_until=NULL, data_use_consent_version=:cv, data_use_consent_at=:ca "
+                               "WHERE username=:u"),
+                          {"h": _hash(token), "n": now, "cv": DATA_USE_CONSENT_VERSION, "ca": now, "u": key})
+                self._event(c, None, key, "signed_in", {
+                    "data_use_consent_version": DATA_USE_CONSENT_VERSION,
+                })
+        if error:
+            raise ApiError(*error)
         return {"token": token, "username": key, "display_name": display}
+
+    def set_pin(self, username: str, raw_pin) -> dict:
+        """Give a username from before PINs its PIN (only once; it can't be changed this way)."""
+        pin = _pin(raw_pin)
+        with self.db.begin() as c:
+            done = c.execute(text("UPDATE app_users SET pin_hash=:p WHERE username=:u AND pin_hash IS NULL"),
+                             {"p": _hash_pin(pin), "u": username}).rowcount
+            if done:
+                self._event(c, None, username, "pin_set", {})
+        if not done:
+            raise ApiError(409, "You already have a PIN.")
+        return {"ok": True}
 
     def auth(self, token: str | None) -> str:
         if not token:
@@ -136,11 +205,12 @@ class RoomService:
 
     def me(self, username: str) -> dict:
         with self.db.begin() as c:
-            u = c.execute(text("SELECT display_name, data_use_consent_version FROM app_users WHERE username=:u"),
-                          {"u": username}).mappings().first()
+            u = c.execute(text("SELECT display_name, data_use_consent_version, pin_hash IS NOT NULL AS has_pin "
+                               "FROM app_users WHERE username=:u"), {"u": username}).mappings().first()
             room = self._active_room_code(c, username)
         return {"username": username, "display_name": u["display_name"] if u else username,
                 "data_use_consent_version": u["data_use_consent_version"] if u else None,
+                "has_pin": bool(u["has_pin"]) if u else False,
                 "active_room": room}
 
     def has_current_data_use_consent(self, username: str) -> bool:
@@ -364,8 +434,11 @@ class RoomService:
                             1 <= configured_yes <= len(cohort) else default_yes)
             start_dt, end_dt = self._common_window(room["outing_date"], windows)
             # after a revise the cohort can include people who left; their saved answers still apply (as in _new_round)
-            group_categories, group_price, group_toggles = self._group_preferences(
-                self._members(c, room["id"], include_left=True), cohort)
+            all_members = self._members(c, room["id"], include_left=True)
+            group_categories, group_price, group_toggles = self._group_preferences(all_members, cohort)
+            member_preferences = {m["username"]: {"form": m["form"], "windows": m["windows"],
+                                                  "needs_wheelchair": m["needs_wheelchair"]}
+                                  for m in all_members if m["username"] in cohort}
             eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
                                                   categories=group_categories, max_price=group_price,
                                                   toggles=group_toggles)
@@ -383,6 +456,7 @@ class RoomService:
                          "borough": room["borough"], "needs_wheelchair": wheelchair,
                          "preference_filters": {"categories": group_categories, "max_price": group_price,
                                                 "toggles": group_toggles},
+                         "member_preferences": member_preferences, "form_version": FORM_VERSION,
                          "eligible": len(eligible)})
             room = self._lock_room(c, code)
             self._new_round(c, room)
@@ -503,6 +577,13 @@ class RoomService:
                 "FROM app_rooms r JOIN app_rounds d ON d.room_id = r.id "
                 "WHERE r.code=:code AND d.status='pending' ORDER BY d.round_no DESC LIMIT 1"),
                 {"code": code}).mappings().first()
+            member_categories = {}
+            if row:
+                forms = {m["username"]: m["form"] or {}
+                         for m in self._members(c, row["room_id"], include_left=True)}
+                member_categories = {u: sorted(forms.get(u, {}).get("categories") or [])
+                                     for u in row["cohort"] or []}
+                member_categories = {u: cats for u, cats in member_categories.items() if cats}
         if not row or row["status"] != "voting":
             return
         last = self._fill_attempts.get(row["round_id"], 0.0)
@@ -511,7 +592,8 @@ class RoomService:
         self._fill_attempts[row["round_id"]] = time.monotonic()
         try:
             resp = self.model.recommend(row["room_id"], row["round_id"], row["cohort"], row["eligible_ids"],
-                                        row["exclude_ids"], rules.DECK_SIZE, rules.THRESHOLD)
+                                        row["exclude_ids"], rules.DECK_SIZE, rules.THRESHOLD,
+                                        member_categories=member_categories)
             error = None
         except ModelServiceError as e:
             resp, error = None, str(e)

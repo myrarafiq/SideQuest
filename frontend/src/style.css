@@ -83,6 +83,7 @@ h3 { font-size: 1.1rem; font-weight: 700; }
   border-radius: 14px; padding: 0.75rem 0.9rem; font: inherit; }
 .input:focus { outline: none; border-color: var(--text); box-shadow: 0 0 0 3px rgba(43, 33, 27, 0.12); }
 .input-big { font-size: 1.15rem; padding: 0.9rem 1rem; }
+.input-pin { letter-spacing: 0.5em; font-variant-numeric: tabular-nums; max-width: 11rem; }
 .input-code { font-family: "Bricolage Grotesque", monospace; font-size: 1.35rem; letter-spacing: 0.25em;
   text-transform: uppercase; font-weight: 800; }
 input[type="time"], input[type="date"] { color-scheme: light; }

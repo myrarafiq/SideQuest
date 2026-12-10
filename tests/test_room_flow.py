@@ -34,10 +34,13 @@ class FakeModel:
         self.down = False
         self.feedback_calls = []
         self.decks = {}
+        self.member_categories = {}
 
-    def recommend(self, room_id, round_id, members, eligible, exclude, deck_size, threshold):
+    def recommend(self, room_id, round_id, members, eligible, exclude, deck_size, threshold,
+                  member_categories=None):
         if self.down:
             raise ModelServiceError("down")
+        self.member_categories[round_id] = member_categories
         deck = [a for a in eligible if a not in set(exclude)][:deck_size]
         self.decks.setdefault(round_id, deck)
         assert self.decks[round_id] == deck            # retries must send the same pool
@@ -78,7 +81,7 @@ def svc():
 
 
 def users(svc, *names):
-    return [svc.claim(n, data_use_consent=True)["username"] for n in names]
+    return [svc.claim(n, "1234", data_use_consent=True)["username"] for n in names]
 
 
 def ready_room(svc, names, windows=None):
@@ -128,13 +131,96 @@ def vote_deck(svc, code, us, first_card=None):
     return svc.state(us[0], code)
 
 
-def test_username_held_two_hours(svc):
-    svc.claim("Ali", data_use_consent=True)
+def test_username_is_permanent_and_its_pin_signs_back_in(svc):
+    first = svc.claim("Ali", "1234", data_use_consent=True)
     with pytest.raises(ApiError) as e:
-        svc.claim("ali", data_use_consent=True)
+        svc.claim("ali", "9999", data_use_consent=True)
+    assert e.value.status == 403
+    svc.clock_obj.t += timedelta(days=3)                       # no more 2-hour hold: still taken
+    with pytest.raises(ApiError) as e:
+        svc.claim("ali", "9999", data_use_consent=True)
+    assert e.value.status == 403
+    again = svc.claim("ALI", "1234", data_use_consent=True)     # the owner, on a new device
+    assert again["username"] == "ali" and again["display_name"] == "Ali"
+    assert svc.auth(again["token"]) == "ali"
+    with pytest.raises(ApiError) as e:                         # the older device is signed out
+        svc.auth(first["token"])
+    assert e.value.status == 401
+
+
+def test_pin_and_username_are_validated(svc):
+    for bad in ("123", "12a4", "", None, "12345"):
+        with pytest.raises(ApiError) as e:
+            svc.claim("bea", bad, data_use_consent=True)
+        assert e.value.status == 400
+    with pytest.raises(ApiError) as e:
+        svc.claim("no spaces allowed", "1234", data_use_consent=True)
+    assert e.value.status == 400
+    with pytest.raises(ApiError) as e:
+        svc.claim("bea", "1234", data_use_consent=False)
+    assert e.value.status == 400
+
+
+def test_wrong_pins_lock_the_name_for_a_while(svc):
+    svc.claim("cam", "4321", data_use_consent=True)
+    for _ in range(4):
+        with pytest.raises(ApiError) as e:
+            svc.claim("cam", "0000", data_use_consent=True)
+        assert e.value.status == 403
+    with pytest.raises(ApiError) as e:                         # 5th wrong PIN locks it
+        svc.claim("cam", "0000", data_use_consent=True)
+    assert e.value.status == 429
+    with pytest.raises(ApiError) as e:                         # even the right PIN waits out the lock
+        svc.claim("cam", "4321", data_use_consent=True)
+    assert e.value.status == 429
+    svc.clock_obj.t += timedelta(minutes=16)
+    assert svc.claim("cam", "4321", data_use_consent=True)["username"] == "cam"
+    with pytest.raises(ApiError) as e:                         # the count starts over after a success
+        svc.claim("cam", "0000", data_use_consent=True)
+    assert e.value.status == 403
+
+
+def test_username_from_before_pins_sets_one_and_is_never_taken_over(svc):
+    tok = svc.claim("dee", "1111", data_use_consent=True)["token"]
+    with svc.db.begin() as c:                                  # simulate a pre-PIN account
+        c.execute(text("UPDATE app_users SET pin_hash=NULL WHERE username='dee'"))
+    assert svc.me("dee")["has_pin"] is False
+    svc.clock_obj.t += timedelta(days=1)
+    with pytest.raises(ApiError) as e:
+        svc.claim("dee", "1111", data_use_consent=True)
     assert e.value.status == 409
-    svc.clock_obj.t += timedelta(hours=2, minutes=1)
-    assert svc.claim("ALI", data_use_consent=True)["username"] == "ali"
+    assert svc.auth(tok) == "dee"                              # the owner's browser still works
+    svc.set_pin("dee", "2468")
+    assert svc.me("dee")["has_pin"] is True
+    with pytest.raises(ApiError) as e:
+        svc.set_pin("dee", "1357")
+    assert e.value.status == 409
+    assert svc.claim("dee", "2468", data_use_consent=True)["username"] == "dee"
+
+
+def test_signing_in_on_another_device_keeps_you_in_your_room(svc):
+    us, code = ready_room(svc, ["eve", "fay"])
+    tok = svc.claim("fay", "1234", data_use_consent=True)["token"]
+    assert svc.auth(tok) == "fay"
+    assert svc.me("fay")["active_room"] == code
+    assert {m["display_name"] for m in svc.state("fay", code)["members"]} == {"eve", "fay"}
+
+
+def test_deck_request_sends_each_members_categories_and_start_logs_them(svc):
+    us = users(svc, "gus", "hal")
+    code = svc.create_room(us[0])["code"]
+    svc.join_room(us[1], code)
+    svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
+    for u, cats in zip(us, (["Restaurants"], ["Restaurants"])):
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": {"categories": cats, "max_price": 4, "toggles": []}, "ready": True})
+    svc.start(us[0], code)
+    rid = svc.state(us[0], code)["round"]["id"]
+    assert svc.model.member_categories[rid] == {"gus": ["Restaurants"], "hal": ["Restaurants"]}
+    with svc.db.begin() as c:
+        started = c.execute(text("SELECT data FROM app_events WHERE event='started'")).scalar()
+    assert set(started["member_preferences"]) == {"gus", "hal"}
+    assert started["member_preferences"]["gus"]["form"]["categories"] == ["Restaurants"]
 
 
 def test_match_waits_until_full_deck_and_picks_approved_card(svc):

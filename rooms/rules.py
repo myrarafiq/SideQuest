@@ -9,6 +9,9 @@ import re
 import secrets
 
 USERNAME_RE = re.compile(r"^[a-z0-9_-]{3,20}$")
+PIN_RE = re.compile(r"^[0-9]{4}$")
+MAX_PIN_FAILURES = 5            # wrong PINs in a row before a username is locked for PIN_LOCK_MINUTES
+PIN_LOCK_MINUTES = 15
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no look-alikes: 0/O, 1/I/L
 CODE_LENGTH = 6
 THRESHOLD = 0.75
@@ -28,6 +31,13 @@ def normalize_username(raw: str) -> tuple[str, str]:
     if not USERNAME_RE.fullmatch(key):
         raise ValueError("Usernames are 3–20 characters: letters, numbers, _ or -.")
     return key, display
+
+
+def normalize_pin(raw) -> str:
+    pin = str(raw or "").strip()
+    if not PIN_RE.fullmatch(pin):
+        raise ValueError("Your PIN is 4 digits.")
+    return pin
 
 
 def new_room_code() -> str:
