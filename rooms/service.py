@@ -444,6 +444,7 @@ class RoomService:
                                                   categories=group_categories, max_price=group_price,
                                                   toggles=group_toggles)
             shown = self._shown_ids(c, room["id"])
+            eligible = self.catalog.one_per_name(eligible, shown)
             if not set(eligible) - set(shown):
                 raise ApiError(409, f"Nothing in {room['borough']} fits everyone's limits at "
                                     f"{start_dt.strftime('%-I:%M %p')}. Try another borough or time.")
@@ -552,6 +553,7 @@ class RoomService:
         eligible = self.catalog.eligible_ids(room["borough"], room["start_time"], bool(room["needs_wheelchair"]),
                                               categories=categories, max_price=max_price, toggles=toggles)
         shown = self._shown_ids(c, room["id"])
+        eligible = self.catalog.one_per_name(eligible, shown)   # no chain repeats in a room
         if not set(eligible) - set(shown):
             self._no_match(c, room, "out_of_places")
             return
@@ -900,9 +902,16 @@ class RoomService:
         if room["status"] == "matched":
             m = c.execute(text("SELECT * FROM app_matches WHERE room_id=:r"), {"r": room["id"]}).mappings().first()
             if m:
+                others = c.execute(text(
+                    "SELECT activity_id, yes_count FROM app_card_results WHERE round_id=:id AND outcome='approved' "
+                    "AND activity_id<>:a ORDER BY yes_count DESC, position ASC"),
+                    {"id": m["round_id"], "a": m["activity_id"]}).mappings().all()
                 state["match"] = {"card": self._card(room["code"], m["activity_id"], room["start_time"]),
                                   "yes_count": m["yes_count"], "required_yes": m["required_yes"],
-                                  "cohort_size": m["cohort_size"]}
+                                  "cohort_size": m["cohort_size"],
+                                  "also_approved": [{"card": self._card(room["code"], o["activity_id"],
+                                                                        room["start_time"]),
+                                                     "yes_count": o["yes_count"]} for o in others]}
         if room["status"] == "no_match":
             reason = room["no_match_reason"]
             messages = {

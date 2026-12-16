@@ -66,6 +66,12 @@ function CardArt({ card }) {
   useEffect(() => { setLoaded(false); setFailed(false); }, [photo?.url]);
   return (
     <CategoryArt category={card.category}>
+      {card.price && (
+        <span className="price-badge" title={card.price.startsWith("~") ? "Typical price per person (estimated)"
+                                                                        : "Price per person"}>
+          {card.price}{card.price !== "Free" && <small> / person</small>}
+        </span>
+      )}
       {photo?.url && !failed && (
         <>
           <img className={loaded ? "art-photo shown" : "art-photo"} src={photo.url} alt={card.name}
@@ -83,10 +89,13 @@ function CardArt({ card }) {
   );
 }
 
+const PRICE_FIELDS = new Set(["price_range", "price_note", "free", "free_if_library"]);
+
 export default function ActivityCard({ card, children }) {
   if (!card) return null;
   const f = card.fields || {};
-  const chips = FIELD_ORDER.map((k) => f[k]).filter(Boolean);
+  // the price badge on the picture replaces the price chips
+  const chips = FIELD_ORDER.filter((k) => !(card.price && PRICE_FIELDS.has(k))).map((k) => f[k]).filter(Boolean);
   const unique = [...new Set(chips)];
   return (
     <article className="activity">
@@ -113,10 +122,13 @@ export default function ActivityCard({ card, children }) {
   );
 }
 
-export function MapsLink({ card }) {
+export function MapsLink({ card, compact = false }) {
   if (!card) return null;
   const href = card.maps_uri ||
     `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${card.name} ${card.address || ""}`)}`;
+  if (compact) {
+    return <a className="btn btn-ghost btn-small" href={href} target="_blank" rel="noreferrer">Maps</a>;
+  }
   return (
     <a className="btn btn-ghost" href={href} target="_blank" rel="noreferrer">
       Open in Maps{card.address ? ` · ${card.address.split(",")[0]}` : ""}

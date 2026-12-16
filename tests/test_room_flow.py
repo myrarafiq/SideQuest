@@ -28,6 +28,9 @@ class FakeCatalog:
     def card(self, activity_id, when):
         return {"id": activity_id, "name": activity_id}
 
+    def one_per_name(self, eligible, shown):
+        return list(eligible)
+
     def google_place_id(self, activity_id):
         return None if activity_id.endswith("9") else "g-" + activity_id
 
@@ -553,3 +556,18 @@ def test_cards_have_no_photo_path_without_photos(svc):
     svc.start(us[0], code)
     assert "photo_path" not in svc.state(us[0], code)["round"]["card"]
     assert svc.photo(us[0], code, "place-000") == {"photo": None}
+
+
+def test_match_lists_every_other_approved_place(svc):
+    us, code = ready_room(svc, ["nia", "oli"])
+    svc.start(us[0], code)
+    deck = None
+    for pos in range(8):
+        st = svc.state(us[0], code)
+        deck = deck or st["round"]
+        vote_card(svc, code, us, [True, True] if pos in (1, 4, 6) else [True, False] if pos == 2 else [False, False])
+    st = svc.state(us[0], code)
+    assert st["status"] == "matched"
+    assert st["match"]["card"]["id"] == IDS[1]                     # ties go to the earlier card
+    assert [o["card"]["id"] for o in st["match"]["also_approved"]] == [IDS[4], IDS[6]]
+    assert all(o["yes_count"] == 2 for o in st["match"]["also_approved"])
