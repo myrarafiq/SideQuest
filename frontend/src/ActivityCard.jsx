@@ -1,5 +1,9 @@
-// One activity card: category artwork (no photos in the catalog) + the place's details.
-// Warm neutral backdrops (Espresso and oat palette); the icon tells the categories apart.
+// One activity card: a Google photo of the place when one is available (fetched by our backend),
+// over category artwork that shows while it loads or when there's no photo. Warm neutral backdrops
+// (Espresso and oat palette); the icon tells the categories apart.
+import { useEffect, useState } from "react";
+import { api } from "./api.js";
+
 const TONES = {
   oat: { from: "#EADCC6", to: "#D9C3A5" },
   latte: { from: "#E2CBAA", to: "#C9A882" },
@@ -25,15 +29,57 @@ const DEFAULT_ART = { icon: "☕", ...TONES.latte };
 const FIELD_ORDER = ["cuisine", "type", "price_range", "price_note", "free", "free_if_library", "open_until",
   "nearest_subway", "size", "official_label", "famous", "inspection_grade", "venue_note"];
 
-export function CategoryArt({ category, small = false }) {
+export function CategoryArt({ category, small = false, children }) {
   const art = ART[category] || DEFAULT_ART;
   return (
     <div className={small ? "art art-small" : "art"}
-         style={{ background: `linear-gradient(135deg, ${art.from}, ${art.to})` }} aria-hidden="true">
-      <span className="art-icon">{art.icon}</span>
-      <span className="art-ring art-ring-1" />
-      <span className="art-ring art-ring-2" />
+         style={{ background: `linear-gradient(135deg, ${art.from}, ${art.to})` }}>
+      <span className="art-icon" aria-hidden="true">{art.icon}</span>
+      <span className="art-ring art-ring-1" aria-hidden="true" />
+      <span className="art-ring art-ring-2" aria-hidden="true" />
+      {children}
     </div>
+  );
+}
+
+// One lookup per card per page load: the room polls every 2 s, so remember answers (and requests).
+const photoCache = new Map();
+
+function usePhoto(path) {
+  const [photo, setPhoto] = useState(() => (path && photoCache.has(path) ? photoCache.get(path) : null));
+  useEffect(() => {
+    if (!path) { setPhoto(null); return undefined; }
+    let live = true;
+    if (!photoCache.has(path)) {
+      photoCache.set(path, api("GET", path).then((r) => r.photo || null).catch(() => null));
+    }
+    Promise.resolve(photoCache.get(path)).then((p) => { if (live) setPhoto(p); });
+    return () => { live = false; };
+  }, [path]);
+  return photo instanceof Promise ? null : photo;
+}
+
+function CardArt({ card }) {
+  const photo = usePhoto(card.photo_path);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setLoaded(false); setFailed(false); }, [photo?.url]);
+  return (
+    <CategoryArt category={card.category}>
+      {photo?.url && !failed && (
+        <>
+          <img className={loaded ? "art-photo shown" : "art-photo"} src={photo.url} alt={card.name}
+               draggable={false} referrerPolicy="no-referrer"
+               onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
+          {loaded && photo.author && (
+            photo.author_uri
+              ? <a className="photo-credit" href={photo.author_uri} target="_blank" rel="noreferrer"
+                   onPointerDown={(e) => e.stopPropagation()}>Photo: {photo.author}</a>
+              : <span className="photo-credit">Photo: {photo.author}</span>
+          )}
+        </>
+      )}
+    </CategoryArt>
   );
 }
 
@@ -44,7 +90,7 @@ export default function ActivityCard({ card, children }) {
   const unique = [...new Set(chips)];
   return (
     <article className="activity">
-      <CategoryArt category={card.category} />
+      <CardArt card={card} />
       <div className="activity-body">
         <p className="activity-category">{card.category}</p>
         <h2 className="activity-name">{card.name}</h2>

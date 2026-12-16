@@ -106,6 +106,7 @@ class RoomService:
         self.toggles = list(toggles)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._fill_attempts: dict[str, float] = {}
+        self.photos = None   # optional rooms.photos.PhotoService; without it cards use category artwork
         self._last_flush = 0.0
         self._flush_lock = threading.Lock()
 
@@ -624,6 +625,8 @@ class RoomService:
                         {"round_id": row["round_id"], "deck": deck, "mode": resp.get("mode"),
                          "ranker_version": resp.get("ranker_version"),
                          "eligible_pool_size": resp.get("eligible_pool_size")})
+        if self.photos is not None:   # warm photo lookups for the whole deck in the background
+            self.photos.prefetch(self.catalog.google_place_id(a) for a in deck)
 
     def _current_round(self, c, room_id: str):
         return c.execute(text("SELECT * FROM app_rounds WHERE room_id=:r ORDER BY round_no DESC LIMIT 1"),
@@ -884,20 +887,20 @@ class RoomService:
                         votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
                                           {"id": rnd["id"], "p": pos}).mappings().all()
                         info.update({"position": pos, "deck_length": deck_length,
-                                     "card": self.catalog.card(rnd["deck"][pos], rnd["start_time"]),
+                                     "card": self._card(room["code"], rnd["deck"][pos], rnd["start_time"]),
                                      "voted_count": len(votes), "my_vote": None})
                 else:
                     pos = min(rnd["current_position"], max(deck_length - 1, 0))
                     votes = c.execute(text("SELECT username, vote FROM app_votes WHERE round_id=:id AND position=:p"),
                                       {"id": rnd["id"], "p": pos}).mappings().all()
                     info.update({"position": pos, "deck_length": deck_length,
-                                 "card": self.catalog.card(rnd["deck"][pos], rnd["start_time"]),
+                                 "card": self._card(room["code"], rnd["deck"][pos], rnd["start_time"]),
                                  "voted_count": len(votes), "my_vote": None})
             state["round"] = info
         if room["status"] == "matched":
             m = c.execute(text("SELECT * FROM app_matches WHERE room_id=:r"), {"r": room["id"]}).mappings().first()
             if m:
-                state["match"] = {"card": self.catalog.card(m["activity_id"], room["start_time"]),
+                state["match"] = {"card": self._card(room["code"], m["activity_id"], room["start_time"]),
                                   "yes_count": m["yes_count"], "required_yes": m["required_yes"],
                                   "cohort_size": m["cohort_size"]}
         if room["status"] == "no_match":
@@ -915,6 +918,28 @@ class RoomService:
         return state
 
     # -- helpers ---------------------------------------------------------------------------------
+    def _card(self, code: str, activity_id: str, when) -> dict:
+        card = self.catalog.card(activity_id, when)
+        if self.photos is not None and self.photos.enabled and self.catalog.google_place_id(activity_id):
+            card["photo_path"] = f"/api/rooms/{rules.normalize_code(code)}/photos/{activity_id}"
+        return card
+
+    def photo(self, username: str, code: str, activity_id: str) -> dict:
+        """The photo for a card dealt in this room, for a member of the room (None if there isn't one)."""
+        if self.photos is None or not self.photos.enabled:
+            return {"photo": None}
+        with self.db.begin() as c:
+            room = self._lock_room(c, code, lock=False)
+            member = c.execute(text("SELECT 1 FROM app_room_members WHERE room_id=:r AND username=:u"),
+                               {"r": room["id"], "u": username}).first()
+            if not member:
+                raise ApiError(403, "Join this room first.")
+            dealt = c.execute(text("SELECT 1 FROM app_rounds WHERE room_id=:r AND deck @> CAST(:a AS JSONB) LIMIT 1"),
+                              {"r": room["id"], "a": _j([activity_id])}).first()
+        if not dealt:
+            raise ApiError(404, "That place isn't in this room.")
+        return {"photo": self.photos.photo(self.catalog.google_place_id(activity_id))}
+
     def _lock_room(self, c, code: str, lock: bool = True):
         code = rules.normalize_code(code)
         room = c.execute(text("SELECT * FROM app_rooms WHERE code=:code" + (" FOR UPDATE" if lock else "")),

@@ -28,6 +28,9 @@ class FakeCatalog:
     def card(self, activity_id, when):
         return {"id": activity_id, "name": activity_id}
 
+    def google_place_id(self, activity_id):
+        return None if activity_id.endswith("9") else "g-" + activity_id
+
 
 class FakeModel:
     def __init__(self):
@@ -511,3 +514,42 @@ def test_too_few_people_left_stops_with_a_reason(svc):
     finish_my_deck(svc, code, us[0], vote=True)
     finish_my_deck(svc, code, us[1], vote=True)
     assert svc.state(us[0], code)["status"] == "matched"
+
+
+class FakePhotos:
+    enabled = True
+
+    def __init__(self):
+        self.prefetched, self.looked_up = [], []
+
+    def prefetch(self, place_ids):
+        self.prefetched.extend(place_ids)
+
+    def photo(self, place_id):
+        self.looked_up.append(place_id)
+        return {"url": f"https://img.example/{place_id}", "author": "A", "author_uri": None}
+
+
+def test_photos_only_for_cards_dealt_to_your_room(svc):
+    svc.photos = FakePhotos()
+    us, code = ready_room(svc, ["ivy", "jon"])
+    outsider = users(svc, "kim")[0]
+    svc.start(us[0], code)
+    card = svc.state(us[0], code)["round"]["card"]
+    assert card["photo_path"] == f"/api/rooms/{code}/photos/{card['id']}"
+    assert svc.photos.prefetched[:1] == ["g-" + card["id"]]          # the dealt deck was warmed
+    assert svc.photo(us[1], code, card["id"])["photo"]["url"].endswith(card["id"])
+    with pytest.raises(ApiError) as e:                               # not in the room
+        svc.photo(outsider, code, card["id"])
+    assert e.value.status == 403
+    with pytest.raises(ApiError) as e:                               # never dealt here
+        svc.photo(us[0], code, "place-059")
+    assert e.value.status == 404
+    assert svc.photos.looked_up == ["g-" + card["id"]]
+
+
+def test_cards_have_no_photo_path_without_photos(svc):
+    us, code = ready_room(svc, ["lea", "max"])
+    svc.start(us[0], code)
+    assert "photo_path" not in svc.state(us[0], code)["round"]["card"]
+    assert svc.photo(us[0], code, "place-000") == {"photo": None}

@@ -34,6 +34,8 @@ class RoomCatalog:
         self.rating = P["rating"].fillna(0).to_numpy()
         self.rating_count = P["rating_count"].fillna(0).to_numpy()
         self.category = P["activity_category"].to_numpy()
+        self.google_ids = (P["google_place_id"].where(P["google_place_id"].notna(), None).to_numpy()
+                           if "google_place_id" in P else np.full(len(P), None, dtype=object))
         self.price = pd.to_numeric(P["price_final"], errors="coerce").to_numpy(dtype=float)
         self.kids_ok = P["good_for_children"].eq(True).fillna(False).to_numpy(dtype=bool)
         self.outdoor_ok = (P["activity_category"].eq("Parks & Outdoors") |
@@ -67,6 +69,11 @@ class RoomCatalog:
             keep = np.lexsort((self.ids[idx], -self.rating_count[idx], -self.rating[idx]))[:MODEL_POOL_LIMIT]
             idx = idx[keep]
         return sorted(self.ids[idx].tolist())
+
+    def google_place_id(self, activity_id: str) -> str | None:
+        i = self.row.get(activity_id)
+        value = self.google_ids[i] if i is not None else None
+        return value if isinstance(value, str) and value else None
 
     def card(self, activity_id: str, when: datetime) -> dict:
         i = self.row.get(activity_id)
