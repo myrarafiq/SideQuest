@@ -76,6 +76,7 @@ from sqlalchemy import create_engine  # noqa: E402
 
 from rooms.catalog import RoomCatalog  # noqa: E402
 from rooms.model_client import ModelClient  # noqa: E402
+from rooms.photos import PhotoService  # noqa: E402
 from rooms.service import ApiError, RoomService  # noqa: E402
 
 rooms = None
@@ -83,6 +84,7 @@ if APP_DATABASE_URL:
     rooms = RoomService(create_engine(sqlalchemy_url(APP_DATABASE_URL), pool_pre_ping=True),
                         RoomCatalog(engine), ModelClient(), BOROUGHS, CATEGORIES, TOGGLES)
     rooms.init_schema()
+    rooms.photos = PhotoService()   # needs GOOGLE_PLACES_API_KEY; otherwise cards keep the category artwork
 
 
 def parse_room(body):
@@ -188,6 +190,11 @@ def session_claim():
     body = _body()
     return _room_call(lambda: rooms.claim(body.get("username"), body.get("pin"),
                                           data_use_consent=body.get("data_use_consent") is True))
+
+
+@app.get("/api/rooms/<code>/photos/<activity_id>")
+def room_photo(code, activity_id):
+    return _room_call(lambda: rooms.photo(_user(), code, activity_id))
 
 
 @app.put("/api/session/pin")

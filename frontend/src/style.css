@@ -143,6 +143,13 @@ input[type="time"], input[type="date"] { color-scheme: light; }
 .art-ring { position: absolute; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.5); }
 .art-ring-1 { width: 15rem; height: 15rem; right: -5rem; top: -6rem; }
 .art-ring-2 { width: 9rem; height: 9rem; left: -3rem; bottom: -4rem; background: rgba(255, 255, 255, 0.2); }
+.art-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2;
+  opacity: 0; transition: opacity 0.35s ease; pointer-events: none; user-select: none; }
+.art-photo.shown { opacity: 1; }
+.photo-credit { position: absolute; right: 0.5rem; bottom: 0.45rem; z-index: 3; max-width: 70%;
+  font-size: 0.68rem; color: #fff; background: rgba(43, 33, 27, 0.55); padding: 0.15rem 0.5rem;
+  border-radius: 999px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .art-photo { transition: none; } }
 .activity-body { padding: 1.1rem 1.2rem 1.3rem; }
 .activity-category { margin: 0; color: var(--accent); font-size: 0.75rem; font-weight: 700; text-transform: uppercase;
   letter-spacing: 0.12em; }
