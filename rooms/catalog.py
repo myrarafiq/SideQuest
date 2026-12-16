@@ -26,6 +26,22 @@ from rooms.rules import OPEN_MINUTES
 # that tier (restaurants, cafes and bars). Used when a place has a tier but no range of its own.
 TIER_RANGES = {1: (10, 20), 2: (20, 30), 3: (40, 90), 4: (100, None)}
 NO_PRICE_CATEGORIES = {"Shopping"}   # a store's "price" isn't a per-person cost
+# Food and drink places without a Google price still get "~" + the typical range for their tier
+ESTIMATE_OK_CATEGORIES = {"Restaurants", "Cafes & Desserts", "Bars & Nightlife"}
+PRICE_FIELDS = ("price_range", "price_note", "free", "free_if_library")   # the card's price chips
+# Outdoor landmarks that are free to visit when they stand inside a park (not zoos, rinks, decks...)
+FREE_LANDMARK_TYPES = {"historical_landmark", "tourist_attraction", "sculpture", "monument"}
+# ...but not tours, cruises, or islands reached only by a paid ferry
+NOT_FREE_WORDS = ("tour", "cruise", "ferry", "ellis island", "statue of liberty", "liberty island")
+
+
+def is_park_landmark(r) -> bool:
+    """An outdoor landmark inside a park. NYC neighborhood (NTA 2020) codes with 9 as the fifth
+    character are parks: MN6491 Central Park, BK5591 Prospect Park (but QN1002 Ozone Park is homes)."""
+    code = str(getattr(r, "nta_code", "") or "")
+    name = str(r.name or "").lower()
+    return (r.activity_category == "Attractions & Tours" and getattr(r, "subcategory", None) in FREE_LANDMARK_TYPES
+            and len(code) >= 5 and code[4] == "9" and not any(word in name for word in NOT_FREE_WORDS))
 
 
 def name_key(name) -> str:
@@ -51,9 +67,15 @@ class RoomCatalog:
         self.category = P["activity_category"].to_numpy()
         self.name_keys = np.array([name_key(n) for n in P["name"]], dtype=object)
         self.price_text = [self._price_text(r) for r in P.itertuples(index=False)]
+        self.guessed_price = (((P["price_final_source"] == "category_estimate") &
+                              ~P["activity_category"].isin(ESTIMATE_OK_CATEGORIES)).to_numpy(dtype=bool)
+            if "price_final_source" in P else np.zeros(len(P), dtype=bool))
         self.google_ids = (P["google_place_id"].where(P["google_place_id"].notna(), None).to_numpy()
                            if "google_place_id" in P else np.full(len(P), None, dtype=object))
         self.price = pd.to_numeric(P["price_final"], errors="coerce").to_numpy(dtype=float)
+        # a place the card calls Free counts as free for the budget filter too (e.g. park landmarks whose
+        # guessed tier was "$$"), so Free-budget groups can be dealt it
+        self.price[np.array([t == "Free" for t in self.price_text], dtype=bool)] = 0
         self.kids_ok = P["good_for_children"].eq(True).fillna(False).to_numpy(dtype=bool)
         self.outdoor_ok = (P["activity_category"].eq("Parks & Outdoors") |
                            P["outdoor_seating"].eq(True)).fillna(False).to_numpy(dtype=bool)
@@ -89,9 +111,18 @@ class RoomCatalog:
 
     @staticmethod
     def _price_text(r) -> str | None:
-        """Per-person price as a range: the place's own range, else "~" + its tier's typical range."""
-        if r.activity_category in NO_PRICE_CATEGORIES or pd.isna(r.price_final):
+        """Per-person price for the card badge, or None to show no badge.
+
+        Real prices only, except food and drink: the place's own Google range, Google's price level
+        ("~" + that tier's typical range), or free public places. For other categories a "category
+        estimate" is a guess (e.g. "~$20–30" on a free monument), so those show no badge, except
+        outdoor landmarks inside a park, which are free."""
+        category = r.activity_category
+        if category in NO_PRICE_CATEGORIES or pd.isna(r.price_final):
             return None
+        estimated = getattr(r, "price_final_source", None) == "category_estimate"
+        if estimated and category not in ESTIMATE_OK_CATEGORIES:
+            return "Free" if is_park_landmark(r) else None
         if r.price_final == 0:
             return "Free"
         lo, hi = r.price_min_usd, r.price_max_usd
@@ -135,4 +166,6 @@ class RoomCatalog:
         c["hours_known"] = bool(self.g.has_hours[i])
         c["wheelchair"] = None if pd.isna(p["wheelchair_entrance"]) else bool(p["wheelchair_entrance"])
         c["price"] = self.price_text[i]
+        if self.guessed_price[i]:   # no made-up "$$ · price estimated" chip either
+            c["fields"] = {k: v for k, v in (c.get("fields") or {}).items() if k not in PRICE_FIELDS}
         return c
