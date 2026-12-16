@@ -125,9 +125,34 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <Logo />
-        {me && <span className="whoami">@{me.display_name}</span>}
+        {me && <AccountMenu me={me} onSignOut={signOut} />}
       </header>
       <main>{screen}</main>
+    </div>
+  );
+}
+
+function AccountMenu({ me, onSignOut }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div className="account" ref={ref}>
+      <button type="button" className="whoami" aria-haspopup="menu" aria-expanded={open}
+              onClick={() => setOpen((o) => !o)}>@{me.display_name} <span aria-hidden="true">▾</span></button>
+      {open && (
+        <div className="account-menu" role="menu">
+          <p className="muted small">Signed in as @{me.display_name}. Your username and PIN sign you back in on
+            any device.</p>
+          <button type="button" role="menuitem" className="btn btn-secondary btn-block btn-small"
+                  onClick={() => { setOpen(false); onSignOut(); }}>Sign out</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -312,6 +337,15 @@ function Home({ me, initialCode, onEntered, onSignOut }) {
       <div>
         <p className="kicker">Hey @{me.display_name}</p>
         <h1 className="h1-small">Where are we going?</h1>
+      </div>
+      <div className="panel how-it-works">
+        <h3 className="panel-title">How it works</h3>
+        <ol>
+          <li><strong>Make a room</strong> and send the invite link to your group (or join with a code).</li>
+          <li><strong>Everyone answers:</strong> when you're free, what you're into, and your budget.</li>
+          <li><strong>Swipe yes or no</strong> on 8 places. A place that gets enough yeses is your match.
+            No match? You get a fresh deck that learns from your swipes.</li>
+        </ol>
       </div>
       <form className="panel" onSubmit={join}>
         <label htmlFor="code" className="label">Join with a code</label>
@@ -575,7 +609,7 @@ function Settings({ state, code, refresh, options, optionsError }) {
   );
 }
 
-const PRICE_LABELS = ["Free", "$", "$$", "$$$", "Any"];
+const PRICE_LABELS = ["Free", "Up to $20", "Up to $30", "Up to $90", "Any"];   // per person
 
 function MyIntake({ state, code, refresh, options }) {
   const mine = state.my_intake || {};
@@ -676,7 +710,7 @@ function MyIntake({ state, code, refresh, options }) {
                   aria-pressed={!!draft.form.categories?.includes(c)} onClick={() => toggleIn("categories", c)}>{c}</button>
         ))}
       </div>
-      <p className="label">Your max price</p>
+      <p className="label">Your max price per person</p>
       <div className="chip-row" role="radiogroup" aria-label="Maximum price">
         {PRICE_LABELS.map((label, v) => (
           <button key={label} type="button" role="radio" className={draft.form.max_price === v ? "pick on" : "pick"}
@@ -695,7 +729,8 @@ function MyIntake({ state, code, refresh, options }) {
                 onClick={() => setForm("toggles", [])}>No extra filters</button>
       </div>
       <p className="hint">Your chosen categories, budget, and extra filters shape the places shown to the group.
-        Categories are combined across the group; the lowest max price applies.</p>
+        Activities are combined across the group. Prices go up to one step above the lowest budget in
+        the group.</p>
 
       <ErrorText>{error}</ErrorText>
       <button className="btn btn-primary btn-block" onClick={() => submit(true)}
@@ -838,6 +873,24 @@ function Matched({ state, leave }) {
       <div className="match-card">
         <ActivityCard card={m?.card}><MapsLink card={m?.card} /></ActivityCard>
       </div>
+      {m?.also_approved?.length > 0 && (
+        <div className="panel also-approved match-in" style={{ "--d": "0.9s" }}>
+          <h3 className="panel-title">Also approved by your group</h3>
+          <ul>
+            {m.also_approved.map((o) => (
+              <li key={o.card.id}>
+                <div>
+                  <p className="also-name">{o.card.name}</p>
+                  <p className="muted small">
+                    {o.card.category}{o.card.price ? ` · ${o.card.price}` : ""} · {o.yes_count} of {m.cohort_size} said yes
+                  </p>
+                </div>
+                <MapsLink card={o.card} compact />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <button className="btn btn-primary btn-block match-in" style={{ "--d": "1s" }} onClick={leave}>
         Done — plan another
       </button>
