@@ -21,9 +21,11 @@ IDS = [f"place-{i:03d}" for i in range(60)]
 class FakeCatalog:
     def __init__(self):
         self.pool = IDS
+        self.pool_for = None          # optional: preferences -> pool, to test loosening
 
     def eligible_ids(self, borough, when, needs_wheelchair, **preferences):
-        return list(self.pool)
+        self.last_preferences = preferences
+        return list(self.pool_for(**preferences) if self.pool_for else self.pool)
 
     def card(self, activity_id, when):
         return {"id": activity_id, "name": activity_id}
@@ -571,3 +573,59 @@ def test_match_lists_every_other_approved_place(svc):
     assert st["match"]["card"]["id"] == IDS[1]                     # ties go to the earlier card
     assert [o["card"]["id"] for o in st["match"]["also_approved"]] == [IDS[4], IDS[6]]
     assert all(o["yes_count"] == 2 for o in st["match"]["also_approved"])
+
+
+def form_room(svc, names, forms):
+    us = users(svc, *names)
+    code = svc.create_room(us[0])["code"]
+    for u in us[1:]:
+        svc.join_room(u, code)
+    svc.update_settings(us[0], code, {"borough": "Brooklyn", "date": "2026-12-10"})
+    for u, form in zip(us, forms):
+        svc.update_intake(u, code, {"windows": [{"start": "18:00", "end": "22:00"}], "needs_wheelchair": False,
+                                    "form": form, "ready": True})
+    return us, code
+
+
+def test_a_short_pool_drops_the_extra_filters_and_says_so(svc):
+    # with the Kid-friendly filter only 1 place fits; without it there are plenty
+    svc.catalog.pool_for = lambda categories, max_price, toggles: IDS[:1] if toggles else IDS[:30]
+    us, code = form_room(svc, ["ivy", "joe"], [
+        {"categories": ["Restaurants"], "max_price": 0, "toggles": ["kids"]},
+        {"categories": ["Restaurants"], "max_price": 2, "toggles": []}])
+    svc.start(us[0], code)
+    rnd = svc.state(us[0], code)["round"]
+    assert rnd["deck_length"] == 8
+    assert "extra filters" in rnd["notice"]
+    assert svc.catalog.last_preferences["categories"] == ["Restaurants"]   # activities never loosened
+
+
+def test_a_short_pool_without_extra_filters_goes_one_price_step_higher(svc):
+    svc.catalog.pool_for = lambda categories, max_price, toggles: IDS[:3] if max_price <= 1 else IDS[:20]
+    us, code = form_room(svc, ["kai", "luz"], [
+        {"categories": ["Restaurants"], "max_price": 0, "toggles": []},
+        {"categories": ["Restaurants"], "max_price": 3, "toggles": []}])
+    svc.start(us[0], code)
+    rnd = svc.state(us[0], code)["round"]
+    assert rnd["deck_length"] == 8 and "price step" in rnd["notice"]
+    assert svc.catalog.last_preferences["max_price"] == 2      # lowest budget 0 -> group cap 1 -> loosened to 2
+
+
+def test_a_full_pool_is_never_loosened(svc):
+    us, code = form_room(svc, ["max", "nell"], [
+        {"categories": ["Restaurants"], "max_price": 1, "toggles": ["kids"]},
+        {"categories": ["Restaurants"], "max_price": 1, "toggles": []}])
+    svc.start(us[0], code)
+    rnd = svc.state(us[0], code)["round"]
+    assert rnd["deck_length"] == 8 and rnd["notice"] is None
+    assert svc.catalog.last_preferences["toggles"] == ["kids"]
+
+
+def test_when_even_loosening_leaves_a_few_places_they_are_still_dealt(svc):
+    svc.catalog.pool_for = lambda categories, max_price, toggles: IDS[:1] if toggles else IDS[:3]
+    us, code = form_room(svc, ["ora", "pip"], [
+        {"categories": ["Restaurants"], "max_price": 4, "toggles": ["kids"]},
+        {"categories": ["Restaurants"], "max_price": 4, "toggles": []}])
+    svc.start(us[0], code)
+    rnd = svc.state(us[0], code)["round"]
+    assert rnd["deck_length"] == 3 and "extra filters" in rnd["notice"]

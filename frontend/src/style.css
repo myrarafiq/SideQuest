@@ -258,3 +258,6 @@ input[type="time"], input[type="date"] { color-scheme: light; }
 }
 
 .finish-deck { width: 100%; margin-top: 0.5rem; }
+
+.deck-notice { margin: 0 0 0.8rem; padding: 0.55rem 0.8rem; border-radius: 12px; background: var(--chip);
+  border: 1.5px solid var(--line); color: var(--muted); font-size: 0.85rem; line-height: 1.35; }

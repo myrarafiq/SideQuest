@@ -823,6 +823,7 @@ function Voting({ state, code, refresh, leave }) {
         <span>Round {round.round_in_block} of {state.max_rounds}</span>
         <span>Card {round.position + 1} of {round.deck_length}</span>
       </div>
+      {round.notice && <p className="deck-notice">{round.notice}</p>}
       <div className="card-stage">
         <div className={`swipe ${drag > 60 ? "lean-yes" : drag < -60 ? "lean-no" : ""} ${myVote === true ? "voted-yes" : myVote === false ? "voted-no" : ""}`}
              style={{ transform: `translateX(${drag}px) rotate(${drag / 22}deg)` }}
@@ -972,12 +973,13 @@ function NoMatch({ state, code, refresh, leave }) {
           )}
           <button className="btn btn-secondary btn-block" onClick={() => go("revise")} disabled={!!busy}>
             {state.no_match?.reason === "not_enough_people" ? "Back to the lobby to change the Yes count"
-                                                           : "Change borough or times"}
+                                                           : "Change answers & try again"}
           </button>
           <ErrorText>{error}</ErrorText>
         </div>
       ) : (
-        <p className="waiting">Waiting for the host to keep going or change the plan…</p>
+        <p className="waiting">Waiting for the host to keep going, or to reopen the lobby so everyone can
+          change their answers…</p>
       )}
       <button className="link" onClick={leave}>Leave room</button>
     </section>

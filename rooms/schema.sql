@@ -129,3 +129,5 @@ CREATE TABLE IF NOT EXISTS app_events (
 
 -- Set when the host finishes a deck early because someone stopped voting; missing votes then count as no vote.
 ALTER TABLE app_rounds ADD COLUMN IF NOT EXISTS finished_early_at TIMESTAMPTZ;
+-- limits relaxed to fill this deck: "extra_filters" and/or "budget" (see RoomService._deck_pool)
+ALTER TABLE app_rounds ADD COLUMN IF NOT EXISTS loosened JSONB;

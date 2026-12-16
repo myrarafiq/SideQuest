@@ -96,6 +96,15 @@ def _j(value) -> str:
     return json.dumps(value)
 
 
+LOOSENED_NOTICES = {
+    ("extra_filters",): "Only a few places matched everyone's extra filters, so this deck also has places "
+                        "without them.",
+    ("budget",): "Only a few places fit everyone's budget, so this deck goes one price step higher.",
+    ("extra_filters", "budget"): "Only a few places matched everyone's answers, so this deck also has places "
+                                 "without the extra filters, up to one price step higher.",
+}
+
+
 class RoomService:
     def __init__(self, engine, catalog, model, boroughs, categories, toggles, clock=None):
         self.db = engine
@@ -440,12 +449,9 @@ class RoomService:
             member_preferences = {m["username"]: {"form": m["form"], "windows": m["windows"],
                                                   "needs_wheelchair": m["needs_wheelchair"]}
                                   for m in all_members if m["username"] in cohort}
-            eligible = self.catalog.eligible_ids(room["borough"], start_dt, wheelchair,
-                                                  categories=group_categories, max_price=group_price,
-                                                  toggles=group_toggles)
-            shown = self._shown_ids(c, room["id"])
-            eligible = self.catalog.one_per_name(eligible, shown)
-            if not set(eligible) - set(shown):
+            eligible, loosened = self._deck_pool(c, room["id"], room["borough"], start_dt, wheelchair,
+                                                 group_categories, group_price, group_toggles)
+            if not eligible:
                 raise ApiError(409, f"Nothing in {room['borough']} fits everyone's limits at "
                                     f"{start_dt.strftime('%-I:%M %p')}. Try another borough or time.")
             c.execute(text("UPDATE app_rooms SET status='voting', started=TRUE, cohort=CAST(:co AS JSONB), "
@@ -459,7 +465,7 @@ class RoomService:
                          "preference_filters": {"categories": group_categories, "max_price": group_price,
                                                 "toggles": group_toggles},
                          "member_preferences": member_preferences, "form_version": FORM_VERSION,
-                         "eligible": len(eligible)})
+                         "eligible": len(eligible), "loosened": loosened})
             room = self._lock_room(c, code)
             self._new_round(c, room)
             self._touch(c, room["id"])
@@ -550,24 +556,50 @@ class RoomService:
             return
         members = self._members(c, room["id"], include_left=True)
         categories, max_price, toggles = self._group_preferences(members, room["cohort"] or [])
-        eligible = self.catalog.eligible_ids(room["borough"], room["start_time"], bool(room["needs_wheelchair"]),
-                                              categories=categories, max_price=max_price, toggles=toggles)
-        shown = self._shown_ids(c, room["id"])
-        eligible = self.catalog.one_per_name(eligible, shown)   # no chain repeats in a room
-        if not set(eligible) - set(shown):
+        eligible, loosened = self._deck_pool(c, room["id"], room["borough"], room["start_time"],
+                                             bool(room["needs_wheelchair"]), categories, max_price, toggles)
+        if not eligible:
             self._no_match(c, room, "out_of_places")
             return
+        shown = self._shown_ids(c, room["id"])
         round_no = (c.execute(text("SELECT coalesce(max(round_no), 0) FROM app_rounds WHERE room_id=:r"),
                               {"r": room["id"]}).scalar() or 0) + 1
         rid = str(uuid4())
         c.execute(text("INSERT INTO app_rounds (id, room_id, round_no, status, start_time, cohort, required_yes, "
-                       "eligible_ids, exclude_ids) VALUES (:id, :r, :no, 'pending', :st, CAST(:co AS JSONB), :k, "
-                       "CAST(:el AS JSONB), CAST(:ex AS JSONB))"),
+                       "eligible_ids, exclude_ids, loosened) VALUES (:id, :r, :no, 'pending', :st, "
+                       "CAST(:co AS JSONB), :k, CAST(:el AS JSONB), CAST(:ex AS JSONB), CAST(:lo AS JSONB))"),
                   {"id": rid, "r": room["id"], "no": round_no, "st": room["start_time"], "co": _j(room["cohort"]),
-                   "k": room["required_yes"], "el": _j(eligible), "ex": _j(shown)})
+                   "k": room["required_yes"], "el": _j(eligible), "ex": _j(shown), "lo": _j(loosened)})
         c.execute(text("UPDATE app_rooms SET rounds_left=rounds_left-1 WHERE id=:r"), {"r": room["id"]})
         self._event(c, room["id"], None, "round_created",
-                    {"round_id": rid, "round_no": round_no, "eligible": len(eligible), "excluded": len(shown)})
+                    {"round_id": rid, "round_no": round_no, "eligible": len(eligible), "excluded": len(shown),
+                     "loosened": loosened})
+
+    def _deck_pool(self, c, room_id: str, borough: str, when, wheelchair: bool,
+                   categories: list[str], max_price: int, toggles: list[str]) -> tuple[list[str], list[str]]:
+        """Unseen places for the next deck, one per name. If fewer than a full deck fit everyone's answers,
+        loosen step by step (extra filters first, then one more price step) and say what was loosened.
+        Borough, times, wheelchair access and activities are never loosened."""
+        shown = self._shown_ids(c, room_id)
+
+        def pool(price, togs):
+            eligible = self.catalog.eligible_ids(borough, when, wheelchair, categories=categories,
+                                                 max_price=price, toggles=togs)
+            return self.catalog.one_per_name(eligible, shown)
+
+        steps = [([], max_price, toggles)]
+        if toggles:
+            steps.append((["extra_filters"], max_price, []))
+        if max_price < 4:
+            steps.append((steps[-1][0] + ["budget"], max_price + 1, []))
+        best, best_loosened = [], []
+        for loosened, price, togs in steps:
+            ids = pool(price, togs)
+            if len(ids) > len(best):
+                best, best_loosened = ids, loosened
+            if len(ids) >= rules.DECK_SIZE:
+                break
+        return best, best_loosened
 
     def _no_match(self, c, room, reason: str) -> None:
         c.execute(text("UPDATE app_rooms SET status='no_match', no_match_reason=:why WHERE id=:r"),
@@ -870,7 +902,7 @@ class RoomService:
         if room["status"] == "voting" and rnd:
             rounds_in_block = rules.MAX_ROUNDS - room["rounds_left"]
             info = {"id": rnd["id"], "round_no": rnd["round_no"], "round_in_block": rounds_in_block,
-                    "status": rnd["status"]}
+                    "status": rnd["status"], "notice": LOOSENED_NOTICES.get(tuple(rnd.get("loosened") or []))}
             if rnd["status"] == "open":
                 deck_length = len(rnd["deck"] or [])
                 if username in (rnd["cohort"] or []):
@@ -916,7 +948,8 @@ class RoomService:
             reason = room["no_match_reason"]
             messages = {
                 "rounds": f"No card reached the vote after {rules.MAX_ROUNDS} rounds.",
-                "out_of_places": "You've seen every place that fits your borough, times and access needs.",
+                "out_of_places": "You've seen every place that fits your borough, times, activities and access "
+                                 "needs. Try adding activities, or another borough or time.",
                 "not_enough_people": (f"Too many people left to reach {room['required_yes']} Yes votes. "
                                       "The host can lower the Yes count to keep going."),
             }
