@@ -1,7 +1,7 @@
 // One activity card: a Google photo of the place when one is available (fetched by our backend),
 // over category artwork that shows while it loads or when there's no photo. Warm neutral backdrops
 // (Espresso and oat palette); the icon tells the categories apart.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 
 const TONES = {
@@ -61,9 +61,6 @@ function usePhoto(path) {
 
 function CardArt({ card }) {
   const photo = usePhoto(card.photo_path);
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setLoaded(false); setFailed(false); }, [photo?.url]);
   return (
     <CategoryArt category={card.category}>
       {card.price && (
@@ -72,20 +69,38 @@ function CardArt({ card }) {
           {card.price}{card.price !== "Free" && <small> / person</small>}
         </span>
       )}
-      {photo?.url && !failed && (
-        <>
-          <img className={loaded ? "art-photo shown" : "art-photo"} src={photo.url} alt={card.name}
-               draggable={false} referrerPolicy="no-referrer"
-               onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
-          {loaded && photo.author && (
-            photo.author_uri
-              ? <a className="photo-credit" href={photo.author_uri} target="_blank" rel="noreferrer"
-                   onPointerDown={(e) => e.stopPropagation()}>Photo: {photo.author}</a>
-              : <span className="photo-credit">Photo: {photo.author}</span>
-          )}
-        </>
-      )}
+      {/* keyed by URL: each photo starts with fresh load state, so nothing has to reset it later */}
+      {photo?.url && <Photo key={photo.url} photo={photo} alt={card.name} />}
     </CategoryArt>
+  );
+}
+
+// Fades in once loaded. An image the browser already has (the match card, a reload) can finish loading
+// before React attaches onLoad, so also check img.complete when it mounts.
+function Photo({ photo, alt }) {
+  const ref = useRef(null);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    const img = ref.current;
+    if (img?.complete) {
+      if (img.naturalWidth > 0) setLoaded(true);
+      else setFailed(true);
+    }
+  }, []);
+  if (failed) return null;
+  return (
+    <>
+      <img ref={ref} className={loaded ? "art-photo shown" : "art-photo"} src={photo.url} alt={alt}
+           draggable={false} referrerPolicy="no-referrer"
+           onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
+      {loaded && photo.author && (
+        photo.author_uri
+          ? <a className="photo-credit" href={photo.author_uri} target="_blank" rel="noreferrer"
+               onPointerDown={(e) => e.stopPropagation()}>Photo: {photo.author}</a>
+          : <span className="photo-credit">Photo: {photo.author}</span>
+      )}
+    </>
   );
 }
 
